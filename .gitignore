@@ -1,0 +1,14 @@
+# Only these are part of the repository; everything else in this folder stays local
+# (test data, outputs, the Windows build, build folders, notes, GCTA's source).
+/*
+!/.gitignore
+!/.gitattributes
+!/LICENSE
+!/Makefile
+!/README.md
+!/fastCOND_linux_x86_64
+!/src/
+!/tests/
+!/third_party/
+!/docs/
+__pycache__/

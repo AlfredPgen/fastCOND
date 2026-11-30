@@ -1,0 +1,4 @@
+* text=auto eol=lf
+fastCOND_linux_x86_64 binary
+# reference outputs compared byte for byte by tests/run_checks.ps1
+tests/ref/** -text

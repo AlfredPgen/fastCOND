@@ -1,0 +1,47 @@
+"""numpy check of fastCOND's signal outputs (simulated data): the joint variance explained, and each signal's
+conditional dataset (every SNP given the other signals, exact joint-model form) at 20 SNPs.
+
+    python -P tests/check_signals.py REGION RUN"""
+import sys
+import numpy as np
+
+reg, run = sys.argv[1], sys.argv[2]
+ma = [l.split() for l in open(reg + ".ma").read().splitlines()[1:]]
+z = [l.split() for l in open(reg + ".z").read().splitlines()[1:]]
+R = np.loadtxt(reg + ".ld")
+idx = {r[0]: i for i, r in enumerate(z)}
+m = len(z)
+sign = np.ones(m); f = np.zeros(m); b = np.zeros(m); se = np.zeros(m); N = np.zeros(m)
+for r in ma:
+    i = idx[r[0]]
+    sign[i] = 1 if r[1] == z[i][4] else -1
+    f[i], b[i], se[i], N[i] = float(r[3]), float(r[4]), float(r[5]), float(r[7])
+Rs = R * np.outer(sign, sign)
+h = 2 * f * (1 - f)
+Vp = np.median(h * N * se ** 2 + h * b ** 2 * N / (N - 1))
+Nd = (Vp - h * b ** 2) / (h * se ** 2) + 1
+D = h * Nd
+def BN(a_, c_):
+    return np.array([[D[i] if i == j else Rs[i, j] * min(Nd[i], Nd[j]) * np.sqrt(h[i] * h[j]) for j in c_] for i in a_])
+sig = [idx[l.split("\t")[1]] for l in open(run + ".signals.tsv").read().splitlines()[1:]]
+bJ = np.linalg.solve(BN(sig, sig), D[sig] * b[sig])
+C = Rs[np.ix_(sig, sig)] * np.sqrt(np.outer(h[sig], h[sig]))
+r2 = bJ @ C @ bJ / Vp
+log = open(run + ".log").read()
+got = float(log.split("explained by them jointly")[1].split()[0])
+print(f"joint R2: numpy {r2:.6g}, fastCOND {got:.6g}, rel diff {abs(got / r2 - 1):.1e}")
+worst = 0.0
+for k, s in enumerate(sig):
+    given = [x for x in sig if x != s]
+    rows = [l.split("\t") for l in open(f"{run}.signal{k + 1}.cond").read().splitlines()[1:]]
+    BNi = np.linalg.inv(BN(given, given)) if given else None
+    bg = BNi @ (D[given] * b[given]) if given else None
+    for r in rows[:: max(1, len(rows) // 20)]:
+        if r[7] == "NA":
+            continue
+        j = idx[r[1]]
+        zn = BN([j], given)[0] if given else np.zeros(0)
+        nu = D[j] * b[j] - (zn @ bg if given else 0)
+        den = D[j] - (zn @ BNi @ zn if given else 0)
+        worst = max(worst, abs(float(r[7]) / (nu / den) - 1) if abs(nu / den) > 1e-6 else 0, abs(float(r[8]) / np.sqrt(Vp / den) - 1))
+print(f"signal datasets: max rel diff of BETA and SE {worst:.1e}")

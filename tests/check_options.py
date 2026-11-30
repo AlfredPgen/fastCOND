@@ -1,0 +1,53 @@
+"""numpy check of fastCOND's --cojo-exact and --cojo-residual-ve numbers (simulated data).
+
+    python -P tests/check_options.py REGION RUN [exact] [resve]
+
+The selected set is read from RUN.jma.cojo. With 'exact', the conditional effect of SNP j is the joint-model effect
+nu_j / (D_j - Z_N,j' B_N^-1 Z_N,j), nu_j = D_j b_j - Z_N,j' bJ, with SE sqrt(Ve / (D_j - Z_N,j' B_N^-1 Z_N,j)).
+With 'resve', Ve = ((d - 1) Vp - sum_k D_k bJ_k b_k) / (d - k), d the median effective N of the selected SNPs."""
+import sys
+import numpy as np
+
+reg, run = sys.argv[1], sys.argv[2]
+exact, resve = "exact" in sys.argv[3:], "resve" in sys.argv[3:]
+ma = [l.split() for l in open(reg + ".ma").read().splitlines()[1:]]
+z = [l.split() for l in open(reg + ".z").read().splitlines()[1:]]
+R = np.loadtxt(reg + ".ld")
+idx = {r[0]: i for i, r in enumerate(z)}
+m = len(z)
+sign = np.ones(m); f = np.zeros(m); b = np.zeros(m); se = np.zeros(m); N = np.zeros(m)
+for r in ma:
+    i = idx[r[0]]
+    sign[i] = 1 if r[1] == z[i][4] else -1
+    f[i], b[i], se[i], N[i] = float(r[3]), float(r[4]), float(r[5]), float(r[7])
+Rs = R * np.outer(sign, sign)
+h = 2 * f * (1 - f)
+Vp = np.median(h * N * se ** 2 + h * b ** 2 * N / (N - 1))
+Nd = (Vp - h * b ** 2) / (h * se ** 2) + 1
+D = h * Nd
+def BN(a_, c_):
+    return np.array([[D[i] if i == j else Rs[i, j] * min(Nd[i], Nd[j]) * np.sqrt(h[i] * h[j]) for j in c_] for i in a_])
+jma = [l.split("\t") for l in open(run + ".jma.cojo").read().splitlines()[1:]]
+S = [idx[r[1]] for r in jma]
+BNi = np.linalg.inv(BN(S, S))
+bJ = BNi @ (D[S] * b[S])
+Ve = Vp
+if resve:
+    d, k = np.median(Nd[S]), len(S)
+    Ve = ((d - 1) * Vp - np.sum(D[S] * bJ * b[S])) / (d - k)
+seJ = np.sqrt(Ve * np.diag(BNi))
+gb = np.array([float(r[10]) for r in jma]); gs = np.array([float(r[11]) for r in jma])
+print(f"joint ({len(S)} SNPs, Ve {Ve:.6g}): max rel diff bJ {np.max(np.abs(gb / bJ - 1)):.1e}, SE {np.max(np.abs(gs / seJ - 1)):.1e}")
+db, ds = [], []
+for r in [l.split("\t") for l in open(run + ".cma.cojo").read().splitlines()[1:]]:
+    if r[10] == "NA":
+        continue
+    j = idx[r[1]]
+    zn = BN([j], S)[0]
+    nu = D[j] * b[j] - zn @ bJ
+    den = D[j] - zn @ BNi @ zn if exact else D[j]
+    bc, sc = nu / den, np.sqrt(Ve / den)
+    if abs(bc) > 1e-9:
+        db.append(abs(float(r[10]) / bc - 1))
+    ds.append(abs(float(r[11]) / sc - 1))
+print(f"conditional: median rel diff bC {np.median(db):.1e}, max SE {max(ds):.1e}")
