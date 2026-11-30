@@ -1,0 +1,135 @@
+---
+title: "fastCOND and GCTA-COJO"
+subtitle: "Where they differ, and where fastCOND is faster"
+date: "30 November 2026 (fastCOND 0.1.0, GCTA 1.94.1)"
+---
+
+# Summary
+
+fastCOND fits the model of GCTA's conditional and joint analysis (COJO; Yang et al. 2012) to GWAS summary
+statistics. Its options, outputs and selection rules are GCTA's. The difference is where the LD comes from. GCTA holds
+the genotypes of a reference sample and computes the LD of every SNP it adds to the model. fastCOND reads a
+precomputed LD matrix, as fastLD or LDstore v2 write it, and reads only the rows of the SNPs it selects. Its selection
+also updates the selected set's matrices by one row per added SNP instead of rebuilding and inverting them.
+
+With the same LD, fastCOND reproduces GCTA's formulas to the six printed digits. The check is against an independent
+implementation; the comparison with GCTA's own output is still to come. fastCOND does not have four faults found in
+GCTA 1.94.1's source. It also offers the exact conditional standard error as an option. In simulation that SE is
+calibrated with in-sample LD, where GCTA's is conservative.
+
+# The shared model
+
+For each SNP $j$ the summary statistics give the effect $b_j$, its standard error $s_j$, the effect-allele frequency
+$f_j$ and the sample size $N_j$. Both programs then use the same steps.
+
+The phenotypic variance is the median over SNPs of
+$$V_p = \operatorname{median}_j \; 2f_j(1-f_j)\left(N_j s_j^2 + \frac{N_j b_j^2}{N_j - 1}\right).$$
+Each SNP's effective sample size, from its standard error, is
+$$N_j^{*} = \frac{V_p - 2f_j(1-f_j)\, b_j^2}{2f_j(1-f_j)\, s_j^2} + 1, \qquad D_j = 2f_j(1-f_j)\, N_j^{*}.$$
+
+For a selected set $S$, $B_N$ has $D_j$ on its diagonal and $r_{ij}\min(N_i^*, N_j^*)\sqrt{2f_i(1-f_i)\,2f_j(1-f_j)}$
+off it. The joint effects are $b_J = B_N^{-1} D_S b_S$ with variances $V_p \operatorname{diag}(B_N^{-1})$. A candidate
+$j$ outside $S$ has the conditional effect $b_{C,j} = b_j - z_{N,j}^\top b_J / D_j$, where $z_{N,j}$ is its column of
+the same cross terms. Its standard error is $\sqrt{V_p / D_j}$.
+
+Selection adds the candidate with the smallest conditional p-value while it is below the cut-off ($5\times10^{-8}$)
+and the candidate passes two checks. Its $R^2$ with the selected SNPs must be at most 0.9. The condition number of the
+selected SNPs' LD matrix must be at most 900. After each addition, selected SNPs whose joint p-value exceeds the
+cut-off are removed. Above a cut-off of $10^{-3}$ the selection is forward only. Both write the same files and columns:
+`.jma.cojo`, `.cma.cojo`, `.ldr.cojo` and `.given.cojo`.
+
+# Where they differ
+
+| | GCTA 1.94.1 | fastCOND 0.1.0 |
+|---|---|---|
+| LD | Computed from the reference genotypes (PLINK files), held in memory: for each added SNP, its covariance with every SNP within the window | Read from an LD matrix: fastLD's text matrix (plain, or gzip with one member per row) with its Z file, or BCOR; only the rows of selected SNPs |
+| Row order and alleles | SNP names; the effect allele checked against the `.bim` | The Z file gives the matrix's row order and the alleles that r refers to; both alleles must match, and the position when the summary statistics have it; a name twice in the Z file stops the run |
+| A SNP's variance in $B$ | The reference genotypes' sample variance | $2p(1-p)$ with $p$ from the LD sample's frequencies (or from the GWAS when not given), or the dosage variance itself when given (chromosome X, males coded 0/2) |
+| Frequency check | SNPs whose GWAS and reference frequencies differ by more than 0.2 are dropped | The same, with the LD sample's frequencies from fastLD's frequency file; monomorphic SNPs are dropped too |
+| A SNP without LD | Not applicable (LD computed from the genotypes) | NA rows in the matrix (fastLD: monomorphic or missing in the LD sample): never selected or conditioned on, its conditional result NA |
+| Next SNP | The smallest conditional p; where p underflows to 0 (a chi-square above about 1,400), the first such SNP in position order | The largest conditional $z^2$, the same choice except at underflow; `--gcta-compatible` gives GCTA's rule |
+| Conditional SE | $\sqrt{V_p/D_j}$ since 2017, conservative by the factor $1 - R^2$ of the SNP's LD with the selected set | The same by default; `--cojo-exact` gives the joint-model effect and its exact SE, $\sqrt{V_p\,/\,(D_j - z_{N,j}^\top B_N^{-1} z_{N,j})}$ |
+| Residual variance | $V_p$ (except with `--cojo-actual-geno`) | $V_p$ by default; `--cojo-residual-ve` the variance left after the selected SNPs |
+| LD panel other than the GWAS sample | No option | `--ld-ridge L` shrinks the off-diagonal LD by $1/(1+L)$ |
+| More per signal | None | Each signal's joint effect and the variance it explains (`.signals.tsv`), every SNP conditioned on the other signals (`--cojo-signal-cond`, for colocalisation and Mendelian randomisation), 95% credible sets (`--cojo-cs`), and a check of each SNP's z against the z its neighbours and the LD predict (`--ld-check`, as DENTIST) |
+| Log | The analysis steps and the total time | Every stage's time and memory rise, the matching and quality-control counts, the joint model as a table |
+
+# Faults in GCTA 1.94.1 that fastCOND does not have
+
+These were found by reading `main/joint_meta.cpp`; the cluster run will test them on GCTA itself.
+
+- **`--cojo-backward` uses a stale inverse.** Removing a SNP refreshes the inverse matrices only once the conditional
+  matrices exist. Backward-only selection never builds them, so every later joint fit uses an inverse of the wrong
+  size. The usual stepwise selection is not affected.
+- **Conditional rows shifted.** When collinear SNPs are dropped in the last round, the rows of `.cma.cojo` after them
+  carry the next SNP's results.
+- **The last line of the summary statistics is skipped** when the file does not end with a line break.
+- **Ties at p = 0.** Strong signals (z above about 37, as at a strong cis-pQTL) all have p = 0, and GCTA then takes
+  the first such SNP in position order, not the strongest.
+
+# Speed and memory
+
+**Cost per selected SNP.** In the table, $n$ is the people of the reference sample, $m$ the SNPs of the region and
+$k$ the SNPs selected so far.
+
+| Step | GCTA | fastCOND |
+|---|---|---|
+| LD of the added SNP with all SNPs | From the genotypes, $O(nm)$ | One row read, $O(m)$ |
+| The selected set's matrices | Rebuilt and inverted, $O(k^3)$ | One new row of the Cholesky factor, $O(k^2)$ |
+| Conditional statistics of all candidates | Each candidate against the inverse, $O(mk^2)$ | From the joint effects, $O(mk)$ |
+| In all, $K$ SNPs selected | Time $O(Knm + mK^3)$ | Time $O(mK^2)$ |
+| Memory | The genotypes, $nm/4$ bytes, and the LD of the selected SNPs | The rows of the selected SNPs, $8Km$ bytes, and the reader's index |
+
+**fastCOND on this PC.** A simulated 10-Mb region of 11,448 SNPs (20,000 people), 22 SNPs selected, one thread, the
+second of two runs:
+
+| LD input | Run time | Peak memory |
+|---|---|---|
+| Text matrix, 1.39 GB (rows indexed, 22 parsed) | 0.63 s | 28 MB |
+| fastLD gzip, 464 MB (one member per row; 22 decompressed) | 1.82 s | 77 MB |
+| BCOR, 250 MB, rows read when needed | 1.10 s | 23 MB |
+| BCOR held in memory (`--ld-in-memory`) | 0.20 s | 273 MB |
+| Text matrix, GCTA's matrix steps (`--algo gcta`) | 0.76 s | 28 MB |
+
+With 22 SNPs selected, the matrix steps cost little in either form. The text run's time is mostly the indexing of the
+matrix file (0.52 s). Each input selects the same 22 SNPs, and GCTA's matrix steps give byte-identical files.
+
+**GCTA's time and memory** on the same regions, from the PLINK files of the same people, come from the cluster run.
+
+# The conditional standard error: simulation
+
+Forty 2-Mb regions of simulated genotypes (about 2,000 SNPs each) were used. Each had 2 to 6 causal SNPs (4.1 on
+average), some pairs in moderate LD, explaining 3% of the variance. The GWAS was on 10,000 people. The LD came from
+the same people (in sample) or from 10,000 others (a reference panel). A causal SNP counts as found when a selected
+SNP has $r^2 \ge 0.8$ with it. A selected SNP counts as false when its $r^2$ with every causal SNP is below 0.5.
+Calibration comes from conditioning on the true causal SNPs. It covers every SNP with $r^2 < 0.8$ to all of them,
+which are then null.
+
+| LD | Conditional SE | Causal found | False signals | Mean null $\chi^2$ | Null P < 0.05 |
+|---|---|---|---|---|---|
+| In sample | GCTA's | 2.05 | 0.10 | 0.957 | 0.044 |
+| In sample | Exact | 2.12 | 0.07 | 1.007 | 0.048 |
+| In sample | Exact, residual variance | 2.12 | 0.07 | 1.038 | 0.052 |
+| Reference panel | GCTA's | 2.05 | 0.07 | 1.002 | 0.050 |
+| Reference panel | Exact | 2.15 | 0.07 | 1.055 | 0.055 |
+| Reference panel | Exact, ridge 0.02 | 2.12 | 0.07 | 1.054 | 0.054 |
+
+With in-sample LD, the exact SE is calibrated, while GCTA's is conservative. The exact SE also finds slightly more
+causal SNPs and fewer false ones. With a reference panel the exact SE is slightly liberal. GCTA's conservative SE
+offsets the panel's sampling noise and lands near nominal. Using the residual variance adds about 3%, the variance the
+causal SNPs explain, and a ridge of 0.02 changes little. The exact SE therefore suits LD from the GWAS people
+themselves, as fastLD computes it in-sample. The settings were compared on the same replicates, so their differences
+are paired.
+
+# Checks
+
+- Joint and conditional effects, SEs and p-values match an independent implementation of the formulas, to the six
+  printed digits.
+- The fast and GCTA forms of the matrix steps give byte-identical files under every option.
+- Text, gzipped text and BCOR select the same SNPs.
+- Conditioning on the selected SNPs, and the joint analysis of them, reproduce the selection's own files.
+- The frequency check drops exactly the SNPs given wrong frequencies. A SNP without LD is never selected.
+- The LD check flags exactly one SNP whose allele was flipped, and nothing on clean data.
+
+Reference: Yang J, Ferreira T, Morris AP, et al. Conditional and joint multiple-SNP analysis of GWAS summary
+statistics identifies additional variants influencing complex traits. *Nat Genet* 2012;44:369–375.

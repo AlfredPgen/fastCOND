@@ -11,4 +11,5 @@
 !/tests/
 !/third_party/
 !/docs/
+/docs/*.docx
 __pycache__/

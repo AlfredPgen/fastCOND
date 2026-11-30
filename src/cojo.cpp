@@ -672,6 +672,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
     };
     struct CmaStats { long long rows = 0, na = 0, below = 0; };
     auto write_cma = [&](const vector<int>& rem) {
+        Tic w(ST_WRITE);
         CmaStats st;
         string o = "Chr\tSNP\tbp\trefA\tfreq\tb\tse\tp" + gsuf + "\tn\tfreq_geno\tbC\tbC_se\tpC" + gsuf + "\n";
         for (int j : rem) {

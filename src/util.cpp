@@ -157,10 +157,10 @@ string fmt_bytes(double b) {
     else snprintf(o, sizeof o, "%.1f KB", b / 1024.0);
     return o;
 }
-string gcta_num(double v) {
-    std::ostringstream o;
-    o << v;
-    return o.str();
+string gcta_num(double v) {   // a stream's default output of a double is printf's %g (6 significant digits)
+    char b[32];
+    snprintf(b, sizeof b, "%g", v);
+    return b;
 }
 vector<string> split_ws(const string& s) {   // spaces, tabs and line ends (a line from fgets keeps its '\n')
     vector<string> o;
