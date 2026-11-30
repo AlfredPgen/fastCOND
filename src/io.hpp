@@ -1,4 +1,4 @@
-// fastcojo: summary statistics, the LD file's SNP list, matching, and LD rows.
+// fastCOND: summary statistics, the LD file's SNP list, matching, and LD rows.
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -49,7 +49,8 @@ struct Snps {
     vector<double> ref_var;      // its dosage variance there (NaN unknown: 2p(1-p) is used)
     size_t size() const { return lidx.size(); }
 };
-struct MatchCounts { long long bad_alleles = 0, bad_pos = 0, absent = 0, flipped = 0, bad_freq = 0, mono = 0; };
+// usable lines = dup + absent + bad_alleles + bad_pos + bad_freq + mono + analysed
+struct MatchCounts { long long dup = 0, absent = 0, bad_alleles = 0, bad_pos = 0, bad_freq = 0, mono = 0, flipped = 0; };
 // diff_freq: GCTA's --diff-freq; SNPs whose frequency differs from the LD sample's by more than it are dropped, and
 // SNPs monomorphic in the LD sample too (only when the LD sample's frequencies are known)
 Snps match_snps(const MaFile& ma, const LdInfo& ld, const string& out, double diff_freq, MatchCounts& mc);
@@ -60,6 +61,7 @@ public:
     virtual ~LdRows() {}
     virtual void row(int i, vector<double>& out) = 0;
     virtual double bytes_held() const = 0;
+    virtual string describe() const = 0;     // the format and how rows are read, for the log
     long long rows_read = 0;
 };
 std::unique_ptr<LdRows> open_ld(const LdInfo& info, const Snps& s, bool in_memory);

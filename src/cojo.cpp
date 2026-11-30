@@ -18,6 +18,15 @@ using Eigen::VectorXd;
 typedef Eigen::SparseMatrix<double, Eigen::ColMajor, long long> SpMat;
 
 static double pchisq1(double x) { return x <= 0 ? 1.0 : std::erfc(std::sqrt(0.5 * x)); }
+// an output file, listed in the log's "Output files" under `what` (not listed when `what` is empty)
+static void write_out(const string& path, const string& text, const string& what) {
+    Tic w(ST_WRITE);
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) die("cannot write " + path);
+    fputs(text.c_str(), f);
+    fclose(f);
+    if (!what.empty()) add_output(what, path);
+}
 static double median_gcta(vector<double> v) {   // GCTA's CommFunc::median
     if (v.size() == 1) return v[0];
     std::stable_sort(v.begin(), v.end());
@@ -402,6 +411,7 @@ public:
         }
     }
     void stepwise(vector<int>& slct, vector<int>& rem, int alg, long long top) {
+        const Clock::time_point t_sel = Clock::now();
         rem.clear();
         for (size_t j = 0; j < m; j++) rem.push_back((int)j);
         // the strongest marginal SNP with LD in the file (GCTA takes the strongest; one without LD would stop it)
@@ -420,7 +430,7 @@ public:
             }
         };
         if (!take_marginal()) return;
-        if (alg == 0 && a.p_cutoff > 1e-3) { info("forward selection (p cut-off above 1e-3, as GCTA)"); alg = 1; }
+        if (alg == 0 && a.p_cutoff > 1e-3) alg = 1;   // forward only above 1e-3, as GCTA (the log's selection section says so)
         bool only_marginal = true;
         size_t prev = 0;
         while (!rem.empty()) {
@@ -436,7 +446,9 @@ public:
                 only_marginal = true;
             }
             if (!only_marginal) {
-                if (slct.size() % 5 == 0 && slct.size() > prev) info(std::to_string(slct.size()) + " SNPs selected");
+                // progress, only in a long selection
+                if (slct.size() % 5 == 0 && slct.size() > prev && secs(t_sel) > 5)
+                    log_line("  ... " + fmt_int((long long)slct.size()) + " selected, " + fmt_time(secs(t_sel)));
                 prev = std::max(prev, slct.size());
                 if ((long long)slct.size() >= top) break;
             }
@@ -449,7 +461,7 @@ public:
     // every SNP conditioned on the SNPs `given`, in the exact joint-model form: effect nu_j / den_j and SE
     // sqrt(Ve / den_j), nu_j = D_j b_j - Z_N,j' bJ, den_j = D_j - Z_N,j' B_N^-1 Z_N,j (the per-signal datasets)
     vector<CondOut> cond_exact(const vector<int>& given, double& ve_used) {
-        Tic t(ST_COND);
+        Tic t(ST_SIGNALS);
         const long long k = (long long)given.size();
         vector<CondOut> o(m);
         MatrixXd BNg = MatrixXd::Zero(k, k), BNgi;
@@ -518,7 +530,7 @@ public:
     // LD, as after an allele flip or with a mismatched LD panel; also for a strong causal SNP its neighbours tag
     // badly). Reads the whole matrix: for testing.
     void ld_check_run(const string& out) {
-        Tic t(ST_LD_ROWS);
+        Tic t(ST_LD_CHECK);
         const long long n = (long long)m;
         MatrixXd S(n, n);
         vector<double> row;
@@ -566,28 +578,39 @@ public:
             Oi(best, best) = 1.0;
         }
         string o = "SNP\tCHR\tBP\tZ\tZ_PREDICTED\tT\tP\tREMOVED_IN_ROUND\n";
-        long long flagged = 0;
         vector<std::pair<int, long long>> removed;
+        long long checked = 0, top = -1;
         for (long long j = 0; j < n; j++) {
             o += s.id[(size_t)j] + "\t" + s.chr[(size_t)j] + "\t" + std::to_string(s.bp[(size_t)j]) + "\t";
             if (unusable[(size_t)j]) { o += "NA\tNA\tNA\tNA\tNA\n"; continue; }
             o += gcta_num(z(j)) + "\t" + gcta_num(Zp0(j)) + "\t" + gcta_num(T0(j)) + "\t" + gcta_num(P0(j)) + "\t" + (round[(size_t)j] ? std::to_string(round[(size_t)j]) : string("0")) + "\n";
-            flagged += round[(size_t)j] > 0;
+            checked++;
+            if (top < 0 || T0(j) > T0(top)) top = j;
             if (round[(size_t)j]) removed.push_back({round[(size_t)j], j});
         }
-        FILE* f = fopen((out + ".ldcheck.tsv").c_str(), "wb");
-        if (!f) die("cannot write " + out + ".ldcheck.tsv");
-        fputs(o.c_str(), f);
-        fclose(f);
+        write_out(out + ".ldcheck.tsv", o, "LD check");
         std::sort(removed.begin(), removed.end());
-        vector<std::pair<string, string>> r = {{"SNPs checked", fmt_int(n - (long long)std::count(unusable.begin(), unusable.end(), (char)1))},
-                                               {"inconsistent with the LD (removed one by one while P < 5e-8)", fmt_int(flagged)},
-                                               {"ridge", fmt_g(a.ld_check_lambda, 3)}, {"written", out + ".ldcheck.tsv"}};
-        for (size_t k = 0; k < std::min<size_t>(5, removed.size()); k++) {
-            const long long j = removed[k].second;
-            r.push_back({"round " + std::to_string(removed[k].first), s.id[(size_t)j] + ": z " + fmt_g(z(j), 4) + ", predicted " + fmt_g(Zp0(j), 4) + ", T " + fmt_g(T0(j), 4)});
+        log_section("LD check (each SNP's z against the z that its neighbours and the LD predict)");
+        log_row("Ridge", fmt_g(a.ld_check_lambda, 3));
+        log_row("Rule", "P below 5e-8, removed one SNP at a time");
+        log_row("SNPs checked", fmt_int(checked));
+        log_row("Inconsistent with the LD", fmt_int((long long)removed.size()));
+        if (removed.empty()) {
+            if (top >= 0) log_row("Largest T", fmt_g(T0(top), 4) + " (" + s.id[(size_t)top] + ": z " + fmt_g(z(top), 4) + ", predicted " + fmt_g(Zp0(top), 4) + ")");
+            return;
         }
-        info_rows("LD check (each SNP's z against its neighbours' z and the LD):", r);
+        size_t w = 3;
+        for (auto& e : removed) w = std::max(w, s.id[(size_t)e.second].size());
+        char b[512];
+        snprintf(b, sizeof b, "  %-7s%-*s  %-11s%-13s%s", "Round", (int)w, "SNP", "z", "Predicted z", "T");
+        log_line(b);
+        for (size_t k = 0; k < std::min<size_t>(10, removed.size()); k++) {
+            const long long j = removed[k].second;
+            snprintf(b, sizeof b, "  %-7d%-*s  %-11s%-13s%s", removed[k].first, (int)w, s.id[(size_t)j].c_str(), fmt_g(z(j), 4).c_str(),
+                     fmt_g(Zp0(j), 4).c_str(), fmt_g(T0(j), 4).c_str());
+            log_line(b);
+        }
+        if (removed.size() > 10) log_line("  ... " + fmt_int((long long)removed.size() - 10) + " more in " + out + ".ldcheck.tsv");
     }
 };
 }   // namespace
@@ -596,14 +619,26 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
     Cojo c(a, s, ld);
     c.prepare(ma);
     const size_t m = s.size();
-    vector<std::pair<string, string>> pr = {{"phenotypic variance (median over the summary statistics, as GCTA)", fmt_g(c.Vp, 6)}};
-    if (c.gc > 0) pr.push_back({"genomic control factor", fmt_g(c.gc, 4)});
-    pr.push_back({"SNP variances from", s.ref_freq.empty() || std::isnan(s.ref_freq[0]) ? "the GWAS frequencies (the LD sample's not given)" : "the LD sample's frequencies, as GCTA"});
-    pr.push_back({"SNPs left out: effective N <= 0", fmt_int(c.n_bad_nd)});
-    pr.push_back({"conditional effects and SEs", a.exact ? "--cojo-exact: the joint-model effect of each SNP beside the selected ones, exact SE" : "GCTA's: SE as if unlinked to the selected SNPs (conservative)"});
-    pr.push_back({"residual variance", a.residual_ve ? "--cojo-residual-ve: after the selected SNPs" : "the phenotypic variance, as GCTA"});
-    if (a.ld_ridge > 0) pr.push_back({"LD ridge (--ld-ridge)", "r x 1 / (1 + " + fmt_g(a.ld_ridge, 3) + ")"});
-    info_rows("model:", pr);
+    log_section("Model");
+    log_row("Phenotypic variance", fmt_g(c.Vp, 6) + " (median over SNPs)");
+    if (c.gc > 0) log_row("Genomic control lambda", fmt_g(c.gc, 4) + (a.gc_val > 0 ? " (given)" : " (median chi-square / 0.455)"));
+    size_t n_rf = 0, n_rv = 0;
+    for (size_t j = 0; j < m; j++) {
+        n_rf += !std::isnan(s.ref_freq[j]);
+        n_rv += std::isfinite(s.ref_var[j]) && s.ref_var[j] > 0;
+    }
+    string sv = n_rf == m ? "2p(1-p), p from the LD sample"
+                : n_rf == 0 ? "2p(1-p), p from the GWAS"
+                            : "2p(1-p), p from the LD sample for " + fmt_int((long long)n_rf) + " SNPs, else from the GWAS";
+    if (n_rv == m) sv = "dosage variance in the LD sample (allele2_var)";
+    else if (n_rv > 0) sv += "; dosage variance for " + fmt_int((long long)n_rv) + " SNPs";
+    log_row("SNP variances", sv);
+    log_row("Effective N <= 0 (left out)", fmt_int(c.n_bad_nd));
+    log_row("Conditional effects", a.exact ? "joint-model effects with exact SEs (--cojo-exact)" : "SE as if unlinked to the selected SNPs (conservative)");
+    log_row("Residual variance", a.residual_ve ? "after the selected SNPs (--cojo-residual-ve)" : "phenotypic variance");
+    log_row("LD window", fmt_int(a.wind / 1000) + " kb");
+    if (a.ld_ridge > 0) log_row("LD ridge", "r / (1 + " + fmt_g(a.ld_ridge, 3) + ")");
+    if (a.gcta_algo) log_row("Algorithm", "matrices rebuilt and inverted at every step (--algo gcta)");
     const string gsuf = c.gc > 0 ? "_GC" : "";
     auto common_cols = [&](int j) {
         const double fr = s.ref_freq[(size_t)j];
@@ -618,17 +653,13 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         }
         Eigen::VectorXd bJ, sej, pJ, chiJ;
         c.joint(bJ, sej, pJ, chiJ);
-        Tic w(ST_WRITE);
         string o = "Chr\tSNP\tbp\trefA\tfreq\tb\tse\tp" + gsuf + "\tn\tfreq_geno\tbJ\tbJ_se\tpJ" + gsuf + "\tLD_r\n";
         for (size_t i = 0; i < slct.size(); i++) {
             const int j = slct[i];
             o += common_cols(j) + "\t" + gcta_num(bJ((long long)i)) + "\t" + gcta_num(sej((long long)i)) + "\t" + gcta_num(pJ((long long)i)) + "\t" +
                  (i + 1 == slct.size() ? string("0") : gcta_num(c.rr(j, slct[i + 1]))) + "\n";
         }
-        FILE* f = fopen((a.out + ".jma.cojo").c_str(), "wb");
-        if (!f) die("cannot write " + a.out + ".jma.cojo");
-        fputs(o.c_str(), f);
-        fclose(f);
+        write_out(a.out + ".jma.cojo", o, "Joint effects");
         o = "SNP\t";
         for (int j : slct) o += s.id[(size_t)j] + "\t";
         o += "\n";
@@ -637,50 +668,52 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
             for (int y : slct) o += gcta_num(c.rr(x, y)) + "\t";
             o += "\n";
         }
-        f = fopen((a.out + ".ldr.cojo").c_str(), "wb");
-        if (!f) die("cannot write " + a.out + ".ldr.cojo");
-        fputs(o.c_str(), f);
-        fclose(f);
-        long long sig = 0;
-        for (long long i = 0; i < pJ.size(); i++) sig += pJ(i) < c.a.p_cutoff;
-        info_rows("joint analysis:", {{"SNPs", fmt_int((long long)slct.size())}, {"with joint p below the cut-off", fmt_int(sig)},
-                                      {"residual variance used", fmt_g(c.Ve, 6)}, {"written", a.out + ".jma.cojo, " + a.out + ".ldr.cojo"}});
+        write_out(a.out + ".ldr.cojo", o, "LD of the joint-model SNPs");
     };
+    struct CmaStats { long long rows = 0, na = 0, below = 0; };
     auto write_cma = [&](const vector<int>& rem) {
-        Tic w(ST_WRITE);
+        CmaStats st;
         string o = "Chr\tSNP\tbp\trefA\tfreq\tb\tse\tp" + gsuf + "\tn\tfreq_geno\tbC\tbC_se\tpC" + gsuf + "\n";
-        long long rows = 0, na = 0;
         for (int j : rem) {
             auto it = c.last_cond.find(j);
             const CondOut cc = it == c.last_cond.end() ? CondOut() : it->second;
             if (a.out_pc >= 0 && !(cc.p < a.out_pc)) continue;
             o += common_cols(j) + "\t";
-            if (cc.p > 1.5) { o += "NA\tNA\tNA\n"; na++; }
-            else o += gcta_num(cc.b) + "\t" + gcta_num(cc.se) + "\t" + gcta_num(cc.p) + "\n";
-            rows++;
+            if (cc.p > 1.5) { o += "NA\tNA\tNA\n"; st.na++; }
+            else { o += gcta_num(cc.b) + "\t" + gcta_num(cc.se) + "\t" + gcta_num(cc.p) + "\n"; st.below += cc.p < c.a.p_cutoff; }
+            st.rows++;
         }
-        FILE* f = fopen((a.out + ".cma.cojo").c_str(), "wb");
-        if (!f) die("cannot write " + a.out + ".cma.cojo");
-        fputs(o.c_str(), f);
-        fclose(f);
-        info_rows("conditional analysis:", {{"SNPs", fmt_int(rows)}, {"not computed (collinear with the selected SNPs, or no LD)", fmt_int(na)}, {"written", a.out + ".cma.cojo"}});
+        write_out(a.out + ".cma.cojo", o, "Conditional effects");
+        return st;
+    };
+    auto log_cma = [&](const CmaStats& st, const string& given) {
+        log_row("SNPs", fmt_int(st.rows));
+        log_row("Not estimable", fmt_int(st.na) + " (collinear with the " + given + " SNPs, or no LD)");
+        log_row("pC below the p cut-off", fmt_int(st.below));
+        if (a.out_pc >= 0) log_row("Rows written", "pC below " + fmt_g(a.out_pc, 3) + " only (--restrict-output-pC)");
     };
 
     // beyond GCTA: the variance the signals explain; per signal, every SNP conditioned on the other signals (exact
     // joint-model form: coloc and MR inputs) and, with --cojo-cs, posterior probabilities and a credible set
-    auto signals_out = [&](const vector<int>& sig) {
-        if (sig.empty()) return;
-        if (!c.have_B || c.cur != sig) { if (!c.init_B(sig)) return; }
+    struct SignalStats { long long cs_total = 0, cs_have = 0; };
+    auto signals_out = [&](const vector<int>& sig, bool show_joint_p) {
+        SignalStats st;
+        if (sig.empty()) return st;
+        if (!c.have_B || c.cur != sig) { if (!c.init_B(sig)) return st; }
         Eigen::VectorXd bJ, sej, pJ, chiJ;
-        c.joint(bJ, sej, pJ, chiJ);
-        const double r2 = c.joint_r2(sig, bJ);
+        double r2 = 0;
+        {
+            Tic t(ST_JOINT);
+            c.joint(bJ, sej, pJ, chiJ);
+            r2 = c.joint_r2(sig, bJ);
+        }
         const bool per = a.signal_cond || a.cs;
         vector<long long> cs_size(sig.size(), 0);
         vector<string> cs_top(sig.size(), "NA"), cs_top_pp(sig.size(), "NA");
         vector<int> in_cs(sig.size(), -1);
         string cso = "SIGNAL\tSIGNAL_SNP\tSNP\tBP\tPP\tCUM_PP\tR2_WITH_SIGNAL\n";
         if (per) {
-            Tic t(ST_JOINT);
+            Tic t(ST_SIGNALS);
             for (size_t k = 0; k < sig.size(); k++) {
                 vector<int> given;
                 for (size_t x = 0; x < sig.size(); x++) if (x != k) given.push_back(sig[x]);
@@ -692,14 +725,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
                     if (cc[j].p > 1.5) o += "NA\tNA\tNA\tNA\n";
                     else o += gcta_num(cc[j].b) + "\t" + gcta_num(cc[j].se) + "\t" + gcta_num(cc[j].b / cc[j].se) + "\t" + gcta_num(cc[j].p) + "\n";
                 }
-                if (a.signal_cond) {
-                    Tic w(ST_WRITE);
-                    const string fn = a.out + ".signal" + std::to_string(k + 1) + ".cond";
-                    FILE* f = fopen(fn.c_str(), "wb");
-                    if (!f) die("cannot write " + fn);
-                    fputs(o.c_str(), f);
-                    fclose(f);
-                }
+                if (a.signal_cond) write_out(a.out + ".signal" + std::to_string(k + 1) + ".cond", o, "");
                 if (a.cs) {
                     const vector<double> la = c.log_abf(cc);
                     double mx = -INFINITY;
@@ -722,8 +748,9 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
                     if (!pp.empty()) { cs_top[k] = s.id[pp[0].second]; cs_top_pp[k] = gcta_num(pp[0].first / tot); }
                 }
             }
+            if (a.signal_cond)
+                add_output("Per-signal datasets", a.out + ".signal1.cond" + (sig.size() > 1 ? " to .signal" + std::to_string(sig.size()) + ".cond" : string()));
         }
-        Tic w(ST_WRITE);
         string o = "SIGNAL\tSNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tBETA_J\tSE_J\tP_J\tR2_ALONE" + string(a.cs ? "\tCS_SIZE\tCS_TOP_SNP\tCS_TOP_PP\tSNP_IN_CS" : "") + "\n";
         for (size_t k = 0; k < sig.size(); k++) {
             const int j = sig[k];
@@ -733,97 +760,140 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
             if (a.cs) o += "\t" + std::to_string(cs_size[k]) + "\t" + cs_top[k] + "\t" + cs_top_pp[k] + "\t" + std::to_string(in_cs[k]);
             o += "\n";
         }
-        FILE* f = fopen((a.out + ".signals.tsv").c_str(), "wb");
-        if (!f) die("cannot write " + a.out + ".signals.tsv");
-        fputs(o.c_str(), f);
+        write_out(a.out + ".signals.tsv", o, "Signals");
+        if (a.cs) write_out(a.out + ".cs.tsv", cso, "Credible sets");
+
+        // the log: the joint model as a table (at most 30 rows), then what it explains
+        log_section(a.slct ? "Joint model of the selected SNPs" : "Joint model");
+        int wid = 3, wea = 2;
+        for (int j : sig) { wid = std::max(wid, (int)s.id[(size_t)j].size()); wea = std::max(wea, (int)s.refA[(size_t)j].size()); }
+        char b[1024];
+        snprintf(b, sizeof b, "  %-5s%-*s  %-*s  %-11s%-11s%-11s%-11s%s", "#", wid, "SNP", wea, "EA", "BETA_J", "SE_J", "P_J", "R2_ALONE", a.cs ? "CS_SIZE" : "");
+        log_line(b);
+        const size_t show = std::min<size_t>(sig.size(), 30);
+        for (size_t k = 0; k < show; k++) {
+            const int j = sig[k];
+            const long long i = (long long)k;
+            snprintf(b, sizeof b, "  %-5d%-*s  %-*s  %-11s%-11s%-11s%-11s%s", (int)k + 1, wid, s.id[(size_t)j].c_str(), wea, s.refA[(size_t)j].c_str(),
+                     fmt_g(bJ(i), 4).c_str(), fmt_g(sej(i), 4).c_str(), fmt_g(pJ(i), 3).c_str(),
+                     fmt_g(c.msx[(size_t)j] * bJ(i) * bJ(i) / c.Vp, 3).c_str(), a.cs ? std::to_string(cs_size[k]).c_str() : "");
+            log_line(b);
+        }
+        if (sig.size() > show) log_line("  ... " + fmt_int((long long)(sig.size() - show)) + " more in " + a.out + ".signals.tsv");
+        log_row("Variance explained jointly", fmt_g(r2, 6));
+        if (show_joint_p) {
+            long long n = 0;
+            for (long long i = 0; i < pJ.size(); i++) n += pJ(i) < c.a.p_cutoff;
+            log_row("Joint p below the p cut-off", fmt_int(n) + " of " + fmt_int((long long)sig.size()));
+        }
+        for (size_t k = 0; k < sig.size(); k++) { st.cs_total += cs_size[k]; st.cs_have += in_cs[k] == 1; }
+        return st;
+    };
+
+    auto read_list = [&](const string& path) {
+        std::unordered_set<string> want;
+        FILE* f = fopen(path.c_str(), "rb");
+        if (!f) die("cannot open " + path);
+        char bufl[4096];
+        while (fgets(bufl, sizeof bufl, f)) { auto w = split_ws(bufl); if (!w.empty()) want.insert(w[0]); }
         fclose(f);
-        if (a.cs) {
-            f = fopen((a.out + ".cs.tsv").c_str(), "wb");
-            if (!f) die("cannot write " + a.out + ".cs.tsv");
-            fputs(cso.c_str(), f);
-            fclose(f);
-        }
-        vector<std::pair<string, string>> r = {{"signals", fmt_int((long long)sig.size())}, {"phenotypic variance explained by them jointly", fmt_g(r2, 6)},
-                                               {"written", a.out + ".signals.tsv"}};
-        if (a.signal_cond) r.push_back({"per signal, every SNP conditioned on the other signals", a.out + ".signal1.cond ... .signal" + std::to_string(sig.size()) + ".cond (exact joint-model effects)"});
-        if (a.cs) {
-            long long tot_cs = 0, have = 0;
-            for (size_t k = 0; k < sig.size(); k++) { tot_cs += cs_size[k]; have += in_cs[k] == 1; }
-            r.push_back({"credible sets", fmt_g(100 * a.cs_coverage, 3) + "%, prior SD " + fmt_g(a.cs_prior_sd, 3) + " phenotype SD; " + fmt_int(tot_cs) +
-                                              " SNPs in all; the selected SNP in its set for " + fmt_int(have) + " of " + fmt_int((long long)sig.size()) + " (" + a.out + ".cs.tsv)"});
-        }
-        info_rows("signals:", r);
+        return want;
     };
 
     if (a.slct || a.joint) {
         vector<int> slct, rem;
         const long long top = a.top < 0 ? (long long)1e15 : a.top;
-        if (a.top >= 0) { c.a.p_cutoff = 0.5; info("p cut-off set to 0.5 because of --cojo-top-SNPs (as GCTA)"); }
+        if (a.top >= 0) c.a.p_cutoff = 0.5;   // as GCTA
         const double pcut = c.a.p_cutoff;
+        bool show_joint_p = true;              // stepwise selection keeps only SNPs below the cut-off
         if (a.slct && a.alg < 2) {
-            info(string(a.alg == 0 ? "stepwise" : "forward") + " selection on " + fmt_int((long long)m) + " SNPs (p cut-off " + fmt_g(pcut, 3) +
-                 ", collinearity cut-off " + fmt_g(a.collinear, 3) + ", next SNP by " + (a.by_p ? "smallest p, as GCTA" : "largest z^2") + ")");
+            const bool fwd = a.alg == 1 || pcut > 1e-3;
+            log_section(fwd ? "Forward selection" : "Stepwise selection");
+            if (a.alg == 0 && fwd) log_row("Method", "forward only (p cut-off above 1e-3)");
+            log_row("p cut-off", fmt_g(pcut, 3) + (a.top >= 0 ? " (--cojo-top-SNPs)" : ""));
+            if (a.top >= 0) log_row("SNPs at most", fmt_int(a.top));
+            log_row("Collinearity cut-off (R2)", fmt_g(a.collinear, 3));
+            log_row("Next SNP", a.by_p ? "smallest conditional p (--gcta-compatible)" : "largest conditional z^2");
             c.stepwise(slct, rem, a.alg, top);
-            if (slct.empty()) { info("no SNP selected"); return 0; }
+            log_row("Selected", fmt_int((long long)slct.size()));
+            if (!fwd) log_row("Removed by backward elimination", fmt_int(c.n_backward));
+            log_row("Skipped as collinear", fmt_int(c.n_collinear));
+            log_row("Skipped: no LD (NA)", fmt_int(c.n_na_ld));
+            log_row("LD rows read", fmt_int(ld.rows_read) + " of " + fmt_int((long long)m));
+            show_joint_p = fwd;
+            if (slct.empty()) return 0;
         } else {
+            long long listed = -1;
             if (!a.extract.empty()) {
-                std::unordered_set<string> want;
-                FILE* f = fopen(a.extract.c_str(), "rb");
-                if (!f) die("cannot open " + a.extract);
-                char bufl[4096];
-                while (fgets(bufl, sizeof bufl, f)) { auto w = split_ws(bufl); if (!w.empty()) want.insert(w[0]); }
-                fclose(f);
+                const auto want = read_list(a.extract);
+                listed = (long long)want.size();
                 for (size_t j = 0; j < m; j++) if (want.count(s.id[j])) slct.push_back((int)j);
-                info(fmt_int((long long)slct.size()) + " of the " + fmt_int((long long)want.size()) + " SNPs of " + a.extract + " found");
             } else
                 for (size_t j = 0; j < m; j++) slct.push_back((int)j);
+            const string n_in = listed >= 0 ? fmt_int((long long)slct.size()) + " of the " + fmt_int(listed) + " in " + a.extract : fmt_int((long long)slct.size()) + " (all)";
+            if (slct.empty()) die("no SNP of " + a.extract + " is analysed");
             for (int j : slct) (void)c.R(j);
-            for (int j : slct) if (c.unusable[(size_t)j]) die("SNP " + s.id[(size_t)j] + " of the joint analysis has no LD in the LD file, or an effective N <= 0");
-            if (a.alg == 2) { info("backward selection on " + fmt_int((long long)slct.size()) + " SNPs"); c.stay(slct); }
+            for (int j : slct) if (c.unusable[(size_t)j]) die("SNP " + s.id[(size_t)j] + " of the joint analysis has no LD in the LD matrix, or an effective N <= 0");
+            if (a.alg == 2) {
+                log_section("Backward selection");
+                log_row("p cut-off", fmt_g(pcut, 3));
+                log_row("Starting SNPs", n_in);
+                c.stay(slct);
+                log_row("Kept", fmt_int((long long)slct.size()));
+                log_row("LD rows read", fmt_int(ld.rows_read) + " of " + fmt_int((long long)m));
+                show_joint_p = false;
+                if (slct.empty()) return 0;
+            } else {
+                log_section("Joint analysis");
+                log_row("SNPs", n_in);
+                log_row("LD rows read", fmt_int(ld.rows_read) + " of " + fmt_int((long long)m));
+            }
         }
         if (ld_n > 0 && (long long)slct.size() >= ld_n) die("more SNPs in the joint model than people in the LD sample");
         write_jma(slct);
-        if (a.slct && a.alg != 2) {
+        const bool cma = a.slct && a.alg != 2;
+        CmaStats cst;
+        if (cma) {
             if (c.last_cond_set != c.cur && !rem.empty()) {   // the conditional results are given for the final set
                 const vector<CondOut> cc = c.conditional(rem);
                 c.last_cond.clear();
                 for (size_t r = 0; r < rem.size(); r++) c.last_cond[rem[r]] = cc[r];
             }
-            write_cma(rem);
-            info_rows("selection:", {{"SNPs selected", fmt_int((long long)slct.size())}, {"removed by backward elimination", fmt_int(c.n_backward)},
-                                     {"left out as collinear", fmt_int(c.n_collinear)}, {"without LD in the LD file (NA)", fmt_int(c.n_na_ld)},
-                                     {"conditional passes", fmt_int(c.n_cond)}, {"LD rows read", fmt_int(ld.rows_read)}});
+            cst = write_cma(rem);
         }
-        signals_out(slct);
+        const SignalStats st = signals_out(slct, show_joint_p);
+        if (cma) {
+            log_section("Conditional analysis (given the selected SNPs)");
+            log_cma(cst, "selected");
+        }
+        if (a.cs) {
+            log_section("Credible sets");
+            log_row("Coverage", fmt_g(100 * a.cs_coverage, 3) + "%");
+            log_row("Prior SD of an effect", fmt_g(a.cs_prior_sd, 3) + " phenotype SD");
+            log_row("SNPs in the sets", fmt_int(st.cs_total));
+            log_row("Signal SNP in its own set", fmt_int(st.cs_have) + " of " + fmt_int((long long)slct.size()));
+        }
     } else {
         // conditional on the given SNPs (GCTA's --cojo-cond)
-        std::unordered_set<string> given;
-        FILE* f = fopen(a.cond.c_str(), "rb");
-        if (!f) die("cannot open " + a.cond);
-        char bufl[4096];
-        while (fgets(bufl, sizeof bufl, f)) { auto w = split_ws(bufl); if (!w.empty()) given.insert(w[0]); }
-        fclose(f);
+        const auto given = read_list(a.cond);
         vector<int> pg, rem;
         for (size_t j = 0; j < m; j++) (given.count(s.id[j]) ? pg : rem).push_back((int)j);
-        if (pg.empty()) die("none of the given SNPs is in both the summary statistics and the LD file");
+        if (pg.empty()) die("none of the SNPs in " + a.cond + " is analysed");
         for (int j : pg) (void)c.R(j);
-        for (int j : pg) if (c.unusable[(size_t)j]) die("given SNP " + s.id[(size_t)j] + " has no LD in the LD file, or an effective N <= 0");
-        info(fmt_int((long long)pg.size()) + " of the " + fmt_int((long long)given.size()) + " given SNPs found; conditioning the other " + fmt_int((long long)rem.size()));
-        {
-            Tic w(ST_WRITE);
-            string o = "Chr\tSNP\tbp\trefA\tfreq\tb\tse\tp\n";
-            for (int j : pg)
-                o += s.chr[(size_t)j] + "\t" + s.id[(size_t)j] + "\t" + std::to_string(s.bp[(size_t)j]) + "\t" + s.refA[(size_t)j] + "\t" + gcta_num(s.freq[(size_t)j]) +
-                     "\t" + gcta_num(c.b[(size_t)j]) + "\t" + gcta_num(c.se[(size_t)j]) + "\t" + gcta_num(c.p[(size_t)j]) + "\n";
-            FILE* g = fopen((a.out + ".given.cojo").c_str(), "wb");
-            if (!g) die("cannot write " + a.out + ".given.cojo");
-            fputs(o.c_str(), g);
-            fclose(g);
-        }
+        for (int j : pg) if (c.unusable[(size_t)j]) die("given SNP " + s.id[(size_t)j] + " has no LD in the LD matrix, or an effective N <= 0");
+        string o = "Chr\tSNP\tbp\trefA\tfreq\tb\tse\tp\n";
+        for (int j : pg)
+            o += s.chr[(size_t)j] + "\t" + s.id[(size_t)j] + "\t" + std::to_string(s.bp[(size_t)j]) + "\t" + s.refA[(size_t)j] + "\t" + gcta_num(s.freq[(size_t)j]) +
+                 "\t" + gcta_num(c.b[(size_t)j]) + "\t" + gcta_num(c.se[(size_t)j]) + "\t" + gcta_num(c.p[(size_t)j]) + "\n";
+        write_out(a.out + ".given.cojo", o, "Given SNPs");
         if (!c.init_B(pg)) die("the given SNPs are collinear (R^2 above --cojo-collinear, or their LD matrix is near singular)");
         const vector<CondOut> cc = c.conditional(rem);
         for (size_t r = 0; r < rem.size(); r++) c.last_cond[rem[r]] = cc[r];
-        write_cma(rem);
+        const CmaStats cst = write_cma(rem);
+        log_section("Conditional analysis (given the listed SNPs)");
+        log_row("Given SNPs", fmt_int((long long)pg.size()) + " of the " + fmt_int((long long)given.size()) + " in " + a.cond);
+        log_cma(cst, "given");
+        log_row("LD rows read", fmt_int(ld.rows_read) + " of " + fmt_int((long long)m));
     }
     if (a.ld_check) c.ld_check_run(a.out);
     if (c.n_ve_fallback) warn("--cojo-residual-ve: the residual variance was out of range " + fmt_int(c.n_ve_fallback) + " time(s); the phenotypic variance was used there");

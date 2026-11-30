@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <ctime>
+#include <omp.h>
 #include <sstream>
 #include <sys/stat.h>
 #ifdef _WIN32
@@ -11,52 +13,101 @@
 #include <psapi.h>
 #else
 #include <sys/resource.h>
+#include <unistd.h>
 #endif
 
 static FILE* g_log = nullptr;
+static int g_warnings = 0;
+static bool g_ended = false;
+static vector<std::pair<string, string>> g_outputs;
+Clock::time_point g_start = Clock::now();
 
 void log_open(const string& path) {
     g_log = fopen(path.c_str(), "w");
     if (!g_log) die("cannot write " + path);
 }
-static void emit(const string& s) {
+void log_line(const string& s_) {
+    string s = s_;
+    while (!s.empty() && s.back() == ' ') s.pop_back();   // table rows with empty last columns
     fputs(s.c_str(), stdout);
     fputc('\n', stdout);
     fflush(stdout);
     if (g_log) { fputs(s.c_str(), g_log); fputc('\n', g_log); fflush(g_log); }
 }
-static string stamp() {
-    using namespace std::chrono;
-    const auto t = system_clock::to_time_t(system_clock::now());
-    char b[16];
-    strftime(b, sizeof b, "%H:%M:%S", localtime(&t));
-    return string("[") + b + "] ";
+void log_section(const string& title) {
+    log_line();
+    log_line(title);
 }
-void info(const string& s) { emit(stamp() + s); }
-void warn(const string& s) { emit(stamp() + "WARNING: " + s); }
+void log_row(const string& label, const string& value) {
+    const size_t pad = label.size() + 2 <= (size_t)LABEL_WIDTH ? (size_t)LABEL_WIDTH - label.size() : 2;
+    log_line("  " + label + string(pad, ' ') + value);
+}
+void warn(const string& s) {
+    g_warnings++;
+    log_line("WARNING: " + s);
+}
 void die(const string& s) {
-    emit(stamp() + "STOP: " + s);
-    if (g_log) fclose(g_log);
+    log_line();
+    log_line("ERROR: " + s);
+    if (g_log) log_end(false);
     exit(1);
 }
-void info_rows(const string& title, const vector<std::pair<string, string>>& rows) {
-    emit(stamp() + title);
-    size_t w = 0;
-    for (auto& r : rows) w = std::max(w, r.first.size());
-    for (auto& r : rows) emit("           " + r.first + string(w - r.first.size() + 2, ' ') + r.second);
+void log_end(bool ok) {
+    if (g_ended) return;
+    g_ended = true;
+    const string bar(LOG_BAR, '=');
+    string head = ok ? "Finished OK" : "Stopped by an error";
+    if (g_warnings) head += " (" + std::to_string(g_warnings) + (g_warnings == 1 ? " warning)" : " warnings)");
+    log_line();
+    log_line(bar);
+    log_line(head + "  |  " + now_text() + "  |  run time " + fmt_time(secs(g_start)) + "  |  peak memory " +
+             fmt_bytes(peak_mem_gb() * 1073741824.0));
+    log_line(bar);
+    if (g_log) { fclose(g_log); g_log = nullptr; }
+}
+void add_output(const string& what, const string& path) { g_outputs.push_back({what, path}); }
+const vector<std::pair<string, string>>& outputs() { return g_outputs; }
+string now_text() {
+    const std::time_t t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    char b[64];
+    strftime(b, sizeof b, "%a %d %b %Y %H:%M:%S", localtime(&t));
+    return b;
+}
+string host_name() {
+    char b[256] = {0};
+#ifdef _WIN32
+    DWORD n = sizeof b;
+    if (!GetComputerNameA(b, &n)) return "unknown";
+#else
+    if (gethostname(b, sizeof b - 1) != 0) return "unknown";
+#endif
+    return b;
 }
 
-const char* STAGE_NAMES[ST_N] = {"read summary statistics", "read the LD file's SNP list", "match SNPs and alleles",
-                                 "open the LD matrix (index rows, or parse it whole)", "phenotypic variance and effective N",
-                                 "read LD rows", "conditional statistics",
-                                 "add a SNP (matrices and collinearity)", "backward elimination", "joint analysis",
-                                 "write outputs"};
+const char* STAGE_NAMES[ST_N] = {"Read summary statistics", "Read the LD SNP list", "Match SNPs to the LD matrix",
+                                 "Open the LD matrix", "Phenotypic variance and N", "Read LD rows",
+                                 "Conditional statistics", "Add SNPs (collinearity checks)", "Backward elimination",
+                                 "Joint analysis", "Per-signal analyses", "LD check", "Write outputs"};
 double g_stage_time[ST_N] = {0};
 double g_stage_rise[ST_N] = {0};
-Tic::Tic(Stage k_) : k(k_), t0(Clock::now()), peak0(peak_mem_gb()) {}
+static Tic* g_top = nullptr;   // the innermost running stage (stages are timed outside parallel regions only)
+Tic::Tic(Stage k_) : k(k_), t0(Clock::now()) {
+    if (omp_in_parallel()) return;
+    active = true;
+    peak0 = peak_mem_gb();
+    parent = g_top;
+    if (parent) parent->acc += std::chrono::duration<double>(t0 - parent->t0).count();   // the parent pauses
+    g_top = this;
+}
 Tic::~Tic() {
-    g_stage_time[k] += secs(t0);
-    g_stage_rise[k] += std::max(0.0, peak_mem_gb() - peak0);
+    if (!active) return;
+    const Clock::time_point t = Clock::now();
+    acc += std::chrono::duration<double>(t - t0).count();
+    g_stage_time[k] += acc;
+    const double rise = std::max(0.0, peak_mem_gb() - peak0);
+    g_stage_rise[k] += std::max(0.0, rise - child_rise);
+    g_top = parent;
+    if (parent) { parent->t0 = t; parent->child_rise += rise; }   // the parent resumes
 }
 
 double peak_mem_gb() {
@@ -92,6 +143,13 @@ string fmt_time(double s) {
     else snprintf(b, sizeof b, "%d h %02d min", (int)(s / 3600), ((int)s % 3600) / 60);
     return b;
 }
+string fmt_ms(double s) {
+    if (s < 0.0005) return "<1 ms";
+    if (s >= 1) return fmt_time(s);
+    char b[64];
+    snprintf(b, sizeof b, "%.0f ms", s * 1000);
+    return b;
+}
 string fmt_bytes(double b) {
     char o[64];
     if (b >= 1073741824.0) snprintf(o, sizeof o, "%.2f GB", b / 1073741824.0);
@@ -104,13 +162,14 @@ string gcta_num(double v) {
     o << v;
     return o.str();
 }
-vector<string> split_ws(const string& s) {
+vector<string> split_ws(const string& s) {   // spaces, tabs and line ends (a line from fgets keeps its '\n')
     vector<string> o;
+    auto ws = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
     size_t i = 0;
     while (i < s.size()) {
-        while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r')) i++;
+        while (i < s.size() && ws(s[i])) i++;
         size_t j = i;
-        while (j < s.size() && s[j] != ' ' && s[j] != '\t' && s[j] != '\r') j++;
+        while (j < s.size() && !ws(s[j])) j++;
         if (j > i) o.push_back(s.substr(i, j - i));
         i = j;
     }

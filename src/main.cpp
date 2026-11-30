@@ -1,29 +1,38 @@
 // fastCOND: conditional and joint analysis of GWAS summary statistics with an LD matrix from fastLD (or LDstore v2).
 // The command line follows GCTA's --cojo options; --ld (and --ld-z) replace --bfile.
+#include <algorithm>
 #include <cstring>
 #include <map>
 #include <set>
 #include <omp.h>
+#ifdef _WIN32
+#include <direct.h>
+#define GETCWD _getcwd
+#else
+#include <unistd.h>
+#define GETCWD getcwd
+#endif
 
 #include "cojo.hpp"
 
 #define TOOL_NAME "fastCOND"
-#define TOOL_VERSION "0.1.0-dev"
+#define TOOL_VERSION "0.1.0"
+#define TOOL_TITLE "conditional and joint analysis of GWAS summary statistics with an LD matrix"
 
 static const char* HELP =
-    TOOL_NAME " " TOOL_VERSION ": conditional and joint analysis of GWAS summary statistics with an LD matrix.\n"
+    TOOL_NAME " " TOOL_VERSION ": " TOOL_TITLE ".\n"
     "\n"
     "  " TOOL_NAME " --cojo-file SUMSTATS --ld LD [--ld-z Z] (--cojo-slct | --cojo-cond SNPLIST | --cojo-joint) --out PREFIX\n"
     "\n"
     "  --cojo-file F     summary statistics with a header: SNP EA REF EA_FREQ BETA SE P N (as effgwas writes them) or\n"
-    "                    SNP A1 A2 freq b se p N (GCTA's .ma); EA (A1) is the effect allele; other columns are ignored\n"
+    "                    SNP A1 A2 freq b se p N (.ma); EA (A1) is the effect allele; other columns are ignored\n"
     "  --ld F            the LD matrix of the region: fastLD's text matrix (plain or .gz; needs --ld-z) or a BCOR file;\n"
     "                    the sign of r refers to the Z file's allele2, as fastLD and LDstore v2 write it\n"
     "  --ld-z F          the Z file the text matrix was made from (rsid chromosome position allele1 allele2)\n"
     "  --ld-n N          people in the LD sample (BCOR files carry it); a joint model may not have more SNPs\n"
     "  --ld-freq F       the LD sample's allele frequencies (rsid allele1 allele2 allele2_freq; or that column in the Z file):\n"
-    "                    SNPs whose frequency differs from the GWAS's by more than --diff-freq (default 0.2) are dropped, as\n"
-    "                    GCTA does, and monomorphic ones; the SNP variances come from them, as in GCTA\n"
+    "                    SNPs whose frequency differs from the GWAS's by more than --diff-freq (default 0.2) are dropped,\n"
+    "                    and monomorphic ones; the SNP variances come from these frequencies\n"
     "  --ld-in-memory    BCOR: hold the whole triangle (faster when many rows are needed; by default rows are read when needed)\n"
     "  --ld-ridge L      off-diagonal r x 1 / (1 + L): for an LD panel that is not the GWAS sample itself\n"
     "\n"
@@ -33,16 +42,16 @@ static const char* HELP =
     "  --cojo-joint      joint analysis of all SNPs (or of --extract F): .jma.cojo, .ldr.cojo\n"
     "  --cojo-p P        p cut-off of the selection (default 5e-8); --cojo-collinear R (default 0.9); --cojo-wind KB (10000)\n"
     "  --cojo-gc [VAL]   genomic control; --restrict-output-pC P: only conditional rows with pC below P\n"
-    "  --gcta-compatible the next SNP is the one with the smallest p, as GCTA (default: the largest z^2, which breaks no ties\n"
-    "                    when p underflows)\n"
+    "  --gcta-compatible the next SNP is the one with the smallest p (default: the largest z^2, which breaks no ties when\n"
+    "                    p underflows)\n"
     "  --cojo-exact      conditional effects as a joint model of the SNP and the selected ones gives them, with their exact SE\n"
-    "                    (GCTA since 2017 gives the SE as if the SNP were unlinked to them: conservative)\n"
+    "                    (by default the SE is that of a SNP unlinked to them: conservative)\n"
     "  --cojo-residual-ve  the residual variance after the selected SNPs, not the phenotypic variance (matters where they\n"
     "                    explain much, as at a strong pQTL)\n"
-    "  --algo fast|gcta  fast (default) or GCTA's own matrix steps (for timing); the results are the same\n"
+    "  --algo fast|gcta  fast (default), or the matrices rebuilt and inverted at every step (for timing); the same results\n"
     "\n"
-    "  beyond GCTA (with --cojo-slct or --cojo-joint; OUT.signals.tsv always: each signal's joint effect and the variance\n"
-    "  explained, alone and by all signals jointly):\n"
+    "  more per signal (with --cojo-slct or --cojo-joint; OUT.signals.tsv always: each signal's joint effect and the\n"
+    "  variance explained, alone and by all signals jointly):\n"
     "  --cojo-signal-cond  per signal, every SNP conditioned on the other signals (exact joint-model effects and SEs):\n"
     "                    OUT.signal1.cond, ... (coloc and MR inputs)\n"
     "  --cojo-cs         per signal, posterior probabilities (Wakefield Bayes factors of those conditional effects) and a\n"
@@ -51,10 +60,33 @@ static const char* HELP =
     "                    flips and a mismatched LD panel; reads the whole matrix; --ld-check-lambda 0.1\n"
     "  --threads N, --out PREFIX (also PREFIX.log)\n";
 
+static string quote(const string& s) {
+    if (!s.empty() && s.find_first_of(" '\"$#;&|") == string::npos) return s;
+    return "\"" + s + "\"";
+}
+
+// the banner: the tool, then when, where and how it was run, the command one option (with its values) per row
+static void banner(int argc, char** argv, int threads) {
+    const string bar(LOG_BAR, '=');
+    log_line(bar);
+    log_line(TOOL_NAME " " TOOL_VERSION);
+    log_line(bar);
+    char wd[4096];
+    log_line("Started     " + now_text());
+    log_line("Host        " + host_name());
+    log_line("Threads     " + std::to_string(threads));
+    log_line(string("Directory   ") + (GETCWD(wd, sizeof wd) ? wd : "unknown"));
+    log_line("Command     " TOOL_NAME);
+    for (int i = 1; i < argc;) {
+        string l = "              " + quote(argv[i++]);
+        for (; i < argc && strncmp(argv[i], "--", 2) != 0; i++) l += " " + quote(argv[i]);
+        log_line(l);
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc < 2 || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) { fputs(HELP, stdout); return 0; }
     if (!strcmp(argv[1], "--version")) { puts(TOOL_NAME " " TOOL_VERSION); return 0; }
-    const auto t0 = Clock::now();
     static const std::set<string> FLAGS = {"--cojo-slct", "--cojo-stepwise", "--cojo-forward", "--cojo-backward", "--cojo-joint", "--gcta-compatible", "--ld-in-memory",
                                            "--cojo-exact", "--cojo-residual-ve", "--cojo-signal-cond", "--cojo-cs", "--ld-check"};
     std::map<string, string> kv;
@@ -72,15 +104,15 @@ int main(int argc, char** argv) {
         kv[k] = argv[++i];
     }
     auto take = [&](const string& k) { auto it = kv.find(k); if (it == kv.end()) return string(); string v = it->second; kv.erase(it); return v; };
+    auto num = [&](const string& k, double def) { const string v = take(k); return v.empty() ? def : atof(v.c_str()); };
     CojoArgs a;
     a.out = take("--out");
     if (a.out.empty()) die("--out is required");
+    const int threads = std::max(1, (int)num("--threads", 1));
+    omp_set_num_threads(threads);
     log_open(a.out + ".log");
-    {
-        string cmd;
-        for (int i = 0; i < argc; i++) cmd += string(i ? " " : "") + argv[i];
-        info(string(TOOL_NAME " " TOOL_VERSION ": ") + cmd);
-    }
+    banner(argc, argv, threads);
+
     const string ma_path = take("--cojo-file"), ld_path = take("--ld"), z_path = take("--ld-z");
     a.cond = take("--cojo-cond");
     a.extract = take("--extract");
@@ -90,11 +122,10 @@ int main(int argc, char** argv) {
     if (fl.count("--cojo-forward")) a.alg = 1;
     if (fl.count("--cojo-backward")) a.alg = 2;
     if ((int)a.slct + (int)a.joint + (int)!a.cond.empty() != 1) die("give one of --cojo-slct, --cojo-cond F, --cojo-joint");
-    auto num = [&](const string& k, double def) { const string v = take(k); return v.empty() ? def : atof(v.c_str()); };
     a.p_cutoff = num("--cojo-p", 5e-8);
-    if (!(a.p_cutoff > 0 && a.p_cutoff <= 0.05)) die("--cojo-p must be in (0, 0.05], as GCTA");
+    if (!(a.p_cutoff > 0 && a.p_cutoff <= 0.05)) die("--cojo-p must be in (0, 0.05]");
     a.collinear = num("--cojo-collinear", 0.9);
-    if (a.collinear < 0.01 || a.collinear > 0.99) die("--cojo-collinear must be between 0.01 and 0.99, as GCTA");
+    if (a.collinear < 0.01 || a.collinear > 0.99) die("--cojo-collinear must be between 0.01 and 0.99");
     a.wind = (long long)(num("--cojo-wind", 10000) * 1000);
     a.top = (long long)num("--cojo-top-SNPs", -1);
     a.out_pc = num("--restrict-output-pC", -1);
@@ -117,8 +148,6 @@ int main(int argc, char** argv) {
     const string algo = take("--algo");
     if (!algo.empty() && algo != "fast" && algo != "gcta") die("--algo must be fast or gcta");
     a.gcta_algo = algo == "gcta";
-    const int threads = (int)num("--threads", 1);
-    omp_set_num_threads(threads > 0 ? threads : 1);
     long long ld_n = (long long)num("--ld-n", 0);
     if (!kv.empty()) die("unknown option " + kv.begin()->first);
 
@@ -140,47 +169,60 @@ int main(int argc, char** argv) {
         }
         if (!ld_n) ld_n = li.n_samples;
     }
-    long long n_freq = -1;
-    if (!freq_path.empty()) { Tic t(ST_READ_LDSNPS); n_freq = read_ld_freq(freq_path, li); }
+    if (!freq_path.empty()) { Tic t(ST_READ_LDSNPS); (void)read_ld_freq(freq_path, li); }
     MatchCounts mc;
     Snps s;
     { Tic t(ST_MATCH); s = match_snps(ma, li, a.out, diff_freq, mc); }
-    info_rows("inputs:", {{"summary statistics", ma_path + " (" + fmt_int(ma.lines) + " SNPs, " + fmt_int((long long)ma.rows.size()) + " usable" +
-                                                     (ma.by_name ? "" : "; columns by position") + ")"},
-                          {"LD matrix", ld_path + (li.bcor ? " (BCOR, " + std::to_string(li.nb) + " bytes per value)" : " (text, Z file " + z_path + ")")},
-                          {"SNPs in the LD matrix", fmt_int((long long)li.snps.size())},
-                          {"people in the LD sample", ld_n > 0 ? fmt_int(ld_n) : string("not given")}});
-    info_rows(string("matching to the LD file's SNP list (its rows; by name, both alleles") + (ma.has_pos ? ", chromosome and position" : "") + "):",
-              {{"SNPs analysed", fmt_int((long long)s.size())},
-               {"summary statistics without the SNP in the LD file", fmt_int(mc.absent)},
-               {"alleles differ from the LD file's", fmt_int(mc.bad_alleles) + (mc.bad_alleles ? " (" + a.out + ".badsnps)" : string())},
-               {"position differs from the LD file's", ma.has_pos ? fmt_int(mc.bad_pos) : string("not checked (no CHR and BP columns)")},
-               {"effect allele = the LD file's allele1 (sign of r flipped)", fmt_int(mc.flipped)},
-               {"allele frequency check against the LD sample", li.has_freq ? "differs by more than " + fmt_g(diff_freq, 3) + ": " + fmt_int(mc.bad_freq) +
-                                                                     "; monomorphic there: " + fmt_int(mc.mono) + (mc.bad_freq + mc.mono ? " (" + a.out + ".freq.badsnps)" : string()) +
-                                                                     (n_freq >= 0 ? "; frequencies for " + fmt_int(n_freq) + " SNPs from " + freq_path : string(" (Z file)"))
-                                                                 : string("not done: no LD-sample frequencies (--ld-freq, or an allele2_freq column in the Z file)")}});
-    if (s.size() == 0) die("no SNP is in both files");
-
     std::unique_ptr<LdRows> ld;
-    { Tic t(ST_LD_OPEN); ld = open_ld(li, s, fl.count("--ld-in-memory") > 0); }
+    if (s.size() > 0) { Tic t(ST_LD_OPEN); ld = open_ld(li, s, fl.count("--ld-in-memory") > 0); }
+
+    log_section("Input");
+    log_row("Summary statistics", ma_path);
+    log_row("LD matrix", ld_path);
+    log_row("LD matrix format", ld ? ld->describe() : string(li.bcor ? "BCOR" : "text"));
+    log_row("SNPs in the LD matrix", fmt_int((long long)li.snps.size()));
+    if (!li.bcor) log_row("LD SNP list (row order)", z_path);
+    if (!freq_path.empty()) log_row("LD sample frequencies", freq_path);
+    else if (li.has_freq) log_row("LD sample frequencies", "allele2_freq column of " + z_path);
+    if (ld_n > 0) log_row("LD sample size", fmt_int(ld_n));
+
+    log_section(string("SNP matching (by name, both alleles") + (ma.has_pos ? ", chromosome and position)" : ")"));
+    log_row("Summary statistics lines", fmt_int(ma.lines));
+    log_row("Missing BETA, SE or P", fmt_int(ma.skipped_na));
+    log_row("Repeated SNP (first line kept)", fmt_int(mc.dup));
+    log_row("Not in the LD matrix", fmt_int(mc.absent));
+    log_row("Alleles differ", fmt_int(mc.bad_alleles));
+    log_row("Position differs", ma.has_pos ? fmt_int(mc.bad_pos) : string("not checked (no CHR and BP columns)"));
+    if (li.has_freq) {
+        log_row("Frequency differs by > " + fmt_g(diff_freq, 3), fmt_int(mc.bad_freq));
+        log_row("Monomorphic in the LD sample", fmt_int(mc.mono));
+    } else
+        log_row("Frequency check", "not done (no LD sample frequencies: --ld-freq)");
+    log_row("Analysed", fmt_int((long long)s.size()));
+    log_row("Effect allele = LD allele1", fmt_int(mc.flipped) + " (sign of r flipped)");
+    if (s.size() == 0) die("no SNP is in both the summary statistics and the LD matrix");
+
     run_cojo(a, ma, s, *ld, ld_n);
 
-    // ---------------- time and memory per stage
-    vector<std::pair<string, string>> tr, mr;
+    // ---------------- output files, time and memory
+    add_output("Log", a.out + ".log");
+    log_section("Output files");
+    for (auto& o : outputs()) log_row(o.first, o.second);
+
+    log_section("Time and memory");
+    char b[256];
+    snprintf(b, sizeof b, "  %-*s%-12s%s", LABEL_WIDTH, "Stage", "Time", "Memory rise");
+    log_line(b);
     double sum = 0;
     for (int k = 0; k < ST_N; k++) {
         if (g_stage_time[k] <= 0) continue;
-        tr.push_back({STAGE_NAMES[k], fmt_time(g_stage_time[k])});
         sum += g_stage_time[k];
+        const string rise = g_stage_rise[k] * 1024.0 >= 0.5 ? "+" + fmt_bytes(g_stage_rise[k] * 1073741824.0) : string();   // 0.5 MB or more
+        snprintf(b, sizeof b, "  %-*s%-12s%s", LABEL_WIDTH, STAGE_NAMES[k], fmt_ms(g_stage_time[k]).c_str(), rise.c_str());
+        log_line(b);
     }
-    const double run = secs(t0);
-    tr.push_back({"other", fmt_time(std::max(0.0, run - sum))});
-    info_rows("time per stage (" + string(a.gcta_algo ? "GCTA's algorithm" : "fast algorithm") + ", " + std::to_string(threads > 0 ? threads : 1) + " thread(s)):", tr);
-    for (int k = 0; k < ST_N; k++) if (g_stage_rise[k] > 0.0005) mr.push_back({STAGE_NAMES[k], "+" + fmt_g(g_stage_rise[k], 3) + " GB"});
-    mr.push_back({"LD held by the reader", fmt_bytes(ld->bytes_held())});
-    mr.push_back({"peak", fmt_g(peak_mem_gb(), 3) + " GB"});
-    info_rows("peak memory, rise during each stage:", mr);
-    info("finished OK  |  run time " + fmt_time(run) + "  |  peak memory " + fmt_g(peak_mem_gb(), 3) + " GB");
+    snprintf(b, sizeof b, "  %-*s%s", LABEL_WIDTH, "Other", fmt_ms(std::max(0.0, secs(g_start) - sum)).c_str());
+    log_line(b);
+    log_end(true);
     return 0;
 }

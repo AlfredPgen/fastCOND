@@ -28,7 +28,7 @@ bJ = np.linalg.solve(BN(sig, sig), D[sig] * b[sig])
 C = Rs[np.ix_(sig, sig)] * np.sqrt(np.outer(h[sig], h[sig]))
 r2 = bJ @ C @ bJ / Vp
 log = open(run + ".log").read()
-got = float(log.split("explained by them jointly")[1].split()[0])
+got = float(log.split("Variance explained jointly")[1].split()[0])
 print(f"joint R2: numpy {r2:.6g}, fastCOND {got:.6g}, rel diff {abs(got / r2 - 1):.1e}")
 worst = 0.0
 for k, s in enumerate(sig):

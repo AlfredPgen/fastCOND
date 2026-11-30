@@ -14,13 +14,16 @@ import argparse, os, subprocess, sys
 import numpy as np
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--geno", required=True, help="folder with the PLINK files test.chrNN.bed, .bim, .fam")
+ap.add_argument("--geno", help="folder with the PLINK files test.chrNN.bed, .bim, .fam")
+ap.add_argument("--reuse", action="store_true", help="reuse the inputs already in OUT_work: only fastCOND runs again")
 ap.add_argument("--exe", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                               "fastCOND.exe" if os.name == "nt" else "fastCOND"))
 ap.add_argument("--reps", type=int, default=40)
 ap.add_argument("--seed", type=int, default=2026)
 ap.add_argument("--out", required=True)
 a = ap.parse_args()
+if not a.reuse and not a.geno:
+    sys.exit("--geno is required (or --reuse)")
 rng = np.random.default_rng(a.seed)
 work = a.out + "_work"
 os.makedirs(work, exist_ok=True)
@@ -89,14 +92,12 @@ def run(tag, ld, opts, mode, extra):
         return None
     return out
 
-rows = []
-n_people = None
-for rep in range(a.reps):
+def simulate(rep, tag):
+    """a new replicate (region, causal SNPs, phenotype, inputs); returns what the scoring needs"""
     c = 1 + rep % 12
     start = int(rng.integers(0, 8_000_000))
     X, snps = region(c, start)
-    n_people = X.shape[0]
-    m = X.shape[1]
+    n_people, m = X.shape
     Xs = (X - X.mean(0)) / X.std(0)
     # causal: k clusters; in each, one SNP and possibly a second in moderate LD with it
     k = int(rng.integers(2, 7))
@@ -113,13 +114,23 @@ for rep in range(a.reps):
     g *= np.sqrt(0.03 / g.var())
     y = g + rng.normal(size=n_people) * np.sqrt(0.97)
     ga, la = np.arange(0, n_people // 2), np.arange(n_people // 2, n_people)
-    tag = f"r{rep:03d}"
     write_inputs(tag, X, snps, y, ga, la)
     Rin = (Xs[ga].T @ Xs[ga]) / len(ga)
-    r2c = Rin[:, causal] ** 2                                  # m x causal
-    ids = {s[1]: j for j, s in enumerate(snps)}
     with open(f"{work}/{tag}.causal", "w", newline="\n") as o:
         o.write("\n".join(snps[j][1] for j in causal) + "\n")
+    return c, start, m, causal, Rin[:, causal] ** 2, {s[1]: j for j, s in enumerate(snps)}   # r2c: m x causal
+
+rows = []
+for rep in range(a.reps):
+    tag = f"r{rep:03d}"
+    if a.reuse and os.path.exists(f"{work}/{tag}.causal"):
+        z = [l.split() for l in open(f"{work}/{tag}.z").read().splitlines()[1:]]   # rsid chromosome position allele1 allele2
+        ids = {r[0]: j for j, r in enumerate(z)}
+        causal = [ids[l.strip()] for l in open(f"{work}/{tag}.causal") if l.strip()]
+        r2c = np.loadtxt(f"{work}/{tag}.in.ld")[:, causal] ** 2
+        c, start, m = int(z[0][1]), int(z[0][2]), len(z)
+    else:
+        c, start, m, causal, r2c, ids = simulate(rep, tag)
     for name, ld, opts in SETTINGS:
         rec = {"rep": rep, "setting": name, "m": m, "n_causal": len(causal)}
         out = run(tag, ld, opts, "slct_" + name, ["--cojo-slct"])

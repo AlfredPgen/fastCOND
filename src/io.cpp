@@ -82,7 +82,7 @@ MaFile read_ma(const string& path) {
     if (!by_name) {
         if (h.size() < 7) die(path + ": the header names neither SNP EA REF EA_FREQ BETA SE P N nor SNP A1 A2 freq b se p N");
         for (int q = 0; q < 8; q++) c[q] = q;
-        warn(path + ": columns not named SNP EA REF EA_FREQ BETA SE P N (or SNP A1 A2 freq b se p N): read by position, as GCTA does");
+        warn(path + ": column names not recognised; columns read by position as SNP A1 A2 freq b se p N");
     }
     m.by_name = by_name;
     int cchr = -1, cbp = -1;   // optional CHR and BP: the matching then checks positions too
@@ -277,14 +277,21 @@ Snps match_snps(const MaFile& ma, const LdInfo& ld, const string& out, double di
         s.ref_freq.push_back(fref);
         s.ref_var.push_back(l < ld.var2.size() ? ld.var2[l] : std::nan(""));
     }
-    if (mc.bad_freq + mc.mono) {
-        FILE* f = fopen((out + ".freq.badsnps").c_str(), "wb");
-        if (f) { fputs(badf.c_str(), f); fclose(f); }
-    }
-    for (auto& r : ma.rows) mc.absent += !in_ld.count(r.snp);
+    mc.dup = (long long)(ma.rows.size() - at.size());
+    for (auto& e : at) mc.absent += !in_ld.count(e.first);
     if (mc.bad_alleles + mc.bad_pos) {
         FILE* f = fopen((out + ".badsnps").c_str(), "wb");
-        if (f) { fputs(bad.c_str(), f); fclose(f); }
+        if (!f) die("cannot write " + out + ".badsnps");
+        fputs(bad.c_str(), f);
+        fclose(f);
+        add_output("Allele or position mismatches", out + ".badsnps");
+    }
+    if (mc.bad_freq + mc.mono) {
+        FILE* f = fopen((out + ".freq.badsnps").c_str(), "wb");
+        if (!f) die("cannot write " + out + ".freq.badsnps");
+        fputs(badf.c_str(), f);
+        fclose(f);
+        add_output("Frequency check failures", out + ".freq.badsnps");
     }
     return s;
 }
@@ -343,6 +350,9 @@ public:
     }
     ~BcorRows() override { if (f) fclose(f); }
     double bytes_held() const override { return (double)all.size() + (double)buf.size(); }
+    string describe() const override {
+        return "BCOR, " + std::to_string(info.nb) + "-byte values, " + (all.empty() ? "rows read when needed" : "held in memory");
+    }
     void row(int i, vector<double>& out) override {
         rows_read++;
         const size_t m = s.size();
@@ -460,6 +470,7 @@ public:
     }
     ~TextIndexRows() override { if (f) fclose(f); }
     double bytes_held() const override { return (double)start.size() * 8.0 + (double)line.capacity(); }
+    string describe() const override { return "text, rows read when needed"; }
     void row(int i, vector<double>& out) override {
         rows_read++;
         const size_t r = (size_t)s.lidx[(size_t)i];
@@ -519,6 +530,7 @@ public:
     }
     ~GzIndexRows() override { if (f) fclose(f); if (d) libdeflate_free_decompressor(d); }
     double bytes_held() const override { return (double)moff.size() * 8.0 + (double)line.capacity() + (double)comp.capacity(); }
+    string describe() const override { return "gzip text, one member per row, rows read when needed"; }
     void row(int i, vector<double>& out) override {
         rows_read++;
         const size_t r = (size_t)s.lidx[(size_t)i];
@@ -558,6 +570,7 @@ public:
         }
     }
     double bytes_held() const override { return (double)R.size() * 4.0; }
+    string describe() const override { return "gzip text, held in memory"; }
     void row(int i, vector<double>& out) override {
         rows_read++;
         out.assign(R.begin() + (long long)((size_t)i * m), R.begin() + (long long)((size_t)i * m + m));
@@ -571,7 +584,7 @@ std::unique_ptr<LdRows> open_ld(const LdInfo& info, const Snps& s, bool in_memor
     if (n > 3 && info.path.compare(n - 3, 3, ".gz") == 0) {
         std::unique_ptr<GzIndexRows> g(new GzIndexRows(info, s));
         if (g->ok) return std::unique_ptr<LdRows>(g.release());
-        warn(info.path + ": not one gzip member per row (as fastLD writes it): the matrix is decompressed and held whole (" +
+        warn(info.path + ": not one gzip member per row (fastLD's format); the whole matrix is decompressed into memory (" +
              fmt_bytes((double)s.size() * (double)s.size() * 4.0) + ")");
         return std::unique_ptr<LdRows>(new TextFullRows(info, s));
     }
