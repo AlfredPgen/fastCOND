@@ -38,12 +38,28 @@ of `--bfile`.
 
 | Analysis | Option | Outputs |
 |---|---|---|
-| Select the independent signals (stepwise) | `--cojo-slct` (`--cojo-forward`, `--cojo-backward`, `--cojo-top-SNPs N`) | `OUT.jma.cojo` joint effects, `OUT.cma.cojo` conditional effects, `OUT.ldr.cojo` LD of the selected SNPs, `OUT.signals.tsv` |
-| Condition on given SNPs | `--cojo-cond SNPLIST` | `OUT.given.cojo`, `OUT.cma.cojo` |
-| Joint analysis of SNPs | `--cojo-joint` (all SNPs, or `--extract SNPLIST`) | `OUT.jma.cojo`, `OUT.ldr.cojo`, `OUT.signals.tsv` |
+| Select the independent signals (stepwise) | `--cojo-slct` (`--cojo-forward`, `--cojo-backward`, `--cojo-top-SNPs N`) | `OUT.joint.tsv`, `OUT.cond.tsv`, `OUT.joint_ld.tsv`, `OUT.signals.tsv` |
+| Condition on given SNPs | `--cojo-cond SNPLIST` | `OUT.given.tsv`, `OUT.cond.tsv` |
+| Joint analysis of SNPs | `--cojo-joint` (all SNPs, or `--extract SNPLIST`) | `OUT.joint.tsv`, `OUT.joint_ld.tsv`, `OUT.signals.tsv` |
 
 Every run writes `OUT.log`. It records the inputs, the SNP matching, the model, the results as tables, the output
 files, and the time and memory of each stage.
+
+## Output files
+
+The outputs are tab-separated, with the column names of effgwas. `N_EFF` is each SNP's effective sample size,
+estimated from its SE. `EA_FREQ_LD` is the effect allele's frequency in the LD sample (`NA` without `--ld-freq`).
+
+| File | Columns |
+|---|---|
+| `OUT.joint.tsv` | `SNP CHR BP EA REF EA_FREQ N_EFF BETA SE P EA_FREQ_LD BETA_J SE_J P_J R_NEXT`: the marginal and joint effects of the selected SNPs; `R_NEXT` is the LD r with the next SNP of the file |
+| `OUT.cond.tsv` | `SNP CHR BP EA REF EA_FREQ N_EFF BETA SE P EA_FREQ_LD BETA_C SE_C P_C`: every other SNP's effect conditional on the selected (or given) SNPs; `NA` where it is collinear with them or has no LD |
+| `OUT.joint_ld.tsv` | `SNP` and one column per selected SNP: their LD matrix |
+| `OUT.given.tsv` | `SNP CHR BP EA REF EA_FREQ BETA SE P`: the given SNPs of `--cojo-cond` |
+| `OUT.signals.tsv` | `SIGNAL SNP CHR BP EA REF EA_FREQ BETA_J SE_J P_J R2_ALONE`, and with `--cojo-cs` `CS_SIZE CS_TOP_SNP CS_TOP_PP SNP_IN_CS` |
+| `OUT.badsnps.tsv`, `OUT.freq_badsnps.tsv` | the SNPs dropped for their alleles or position, and by the frequency check |
+
+With `--cojo-gc`, the P columns are named `P_GC`, `P_J_GC` and `P_C_GC`.
 
 ## Inputs
 
@@ -63,13 +79,13 @@ are skipped. An N below 10 stops the run.
 
 The sign of r refers to the Z file's allele2. Each SNP of the summary statistics is matched to its matrix row by
 name and both alleles. When the summary statistics have CHR and BP, the position must match too. The sign of r is
-flipped where the effect allele is allele1. Mismatches are listed in `OUT.badsnps`.
+flipped where the effect allele is allele1. Mismatches are listed in `OUT.badsnps.tsv`.
 
-**LD sample frequencies** (`--ld-freq FILE`, with columns `rsid allele1 allele2 allele2_freq`, or that column in the
-Z file) enable GCTA's frequency check. SNPs whose frequency differs from the GWAS's by more than `--diff-freq` (0.2)
-are dropped, and so are SNPs monomorphic in the LD sample (`OUT.freq.badsnps`). Each SNP's variance then comes from
-the LD sample. For chromosome X with males coded 0/2, an `allele2_var` column (the dosage variance in the LD sample)
-is used instead of $2p(1-p)$.
+**LD sample frequencies** (`--ld-freq FILE`) come from fastLD: `fastLD --write-freq` writes them beside the matrix
+(`rsid allele1 allele2 allele2_freq allele2_var`, from the same samples and sums as the LD). They enable GCTA's
+frequency check: SNPs whose frequency differs from the GWAS's by more than `--diff-freq` (0.2) are dropped, and so are
+SNPs monomorphic in the LD sample (`OUT.freq_badsnps.tsv`). Each SNP's variance then comes from the LD sample: the
+dosage variance `allele2_var` (which also covers chromosome X with males coded 0/2), or $2p(1-p)$ without it.
 
 A SNP whose LD is NA in the matrix (fastLD: monomorphic or missing in the LD sample) is never selected or conditioned
 on. Its conditional result is NA.
@@ -117,7 +133,7 @@ alone, $h_j b_{J,j}^2/V_p$. The log gives the variance the signals explain joint
 
 | Option | Output | Use |
 |---|---|---|
-| `--cojo-signal-cond` | `OUT.signal1.cond`, ... | Per signal, every SNP conditioned on the other signals (joint-model effects and SEs): the input of per-signal colocalisation and Mendelian randomisation |
+| `--cojo-signal-cond` | `OUT.signal1.tsv`, ... (`SNP CHR BP EA REF EA_FREQ N_EFF BETA SE Z P`) | Per signal, every SNP conditioned on the other signals (joint-model effects and SEs): the input of per-signal colocalisation and Mendelian randomisation |
 | `--cojo-cs` (`--cs-prior-sd 0.15`, `--cs-coverage 0.95`) | `OUT.cs.tsv` | Per signal, each SNP's posterior probability from Wakefield Bayes factors of those conditional effects, and the credible set |
 | `--ld-check` (`--ld-check-lambda 0.1`) | `OUT.ldcheck.tsv` | Each SNP's z against the z its neighbours and the LD predict. The worst SNP is removed and the rest tested again while P < 5e-8 (as DENTIST does). It finds allele flips and a mismatched LD panel, and reads the whole matrix |
 
@@ -131,6 +147,7 @@ alone, $h_j b_{J,j}^2/V_p$. The log gives the variance the signals explain joint
 | Next SNP | Smallest conditional p | Largest conditional $z^2$ |
 | Conditional SE | As if the SNP were unlinked to the selected ones | Exact, from the joint model |
 | LD panel other than the GWAS sample | No option | `--ld-ridge` |
+| Output files | `.jma.cojo`, `.cma.cojo`, `.ldr.cojo`, `.given.cojo` with GCTA's column names | `.joint.tsv`, `.cond.tsv`, `.joint_ld.tsv`, `.given.tsv` with effgwas's column names |
 
 These faults were found by reading GCTA 1.94.1's source (`main/joint_meta.cpp`), and fastCOND does not have them:
 
@@ -155,14 +172,14 @@ $k$ the SNPs selected so far.
 | Conditional statistics of all candidates | $O(mk^2)$ per step | $O(mk)$ per step |
 | Memory | The genotypes ($nm/4$ bytes) | The selected SNPs' rows ($8Km$ bytes) |
 
-The next table times a simulated 10-Mb region of 11,448 SNPs, with 22 SNPs selected, on one thread:
+The next table times a simulated 10-Mb region of 11,448 SNPs, with 23 SNPs selected, on one thread:
 
 | LD input | Run time | Peak memory |
 |---|---|---|
-| Text matrix, 1.39 GB (rows indexed, 22 parsed) | 0.63 s | 28 MB |
-| fastLD gzip, 464 MB (one member per row) | 1.82 s | 77 MB |
-| BCOR, 250 MB, rows read when needed | 1.10 s | 23 MB |
-| BCOR held in memory (`--ld-in-memory`) | 0.20 s | 273 MB |
+| Text matrix, 1.39 GB (rows indexed, 23 parsed) | 0.63 s | 28 MB |
+| fastLD gzip, 464 MB (one member per row) | 1.68 s | 77 MB |
+| BCOR, 250 MB, rows read when needed | 1.06 s | 25 MB |
+| BCOR held in memory (`--ld-in-memory`) | 0.21 s | 275 MB |
 
 ## The conditional standard error in simulation
 

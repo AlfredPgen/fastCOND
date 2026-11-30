@@ -33,13 +33,13 @@ print(f"joint R2: numpy {r2:.6g}, fastCOND {got:.6g}, rel diff {abs(got / r2 - 1
 worst = 0.0
 for k, s in enumerate(sig):
     given = [x for x in sig if x != s]
-    rows = [l.split("\t") for l in open(f"{run}.signal{k + 1}.cond").read().splitlines()[1:]]
+    rows = [l.split("\t") for l in open(f"{run}.signal{k + 1}.tsv").read().splitlines()[1:]]
     BNi = np.linalg.inv(BN(given, given)) if given else None
     bg = BNi @ (D[given] * b[given]) if given else None
     for r in rows[:: max(1, len(rows) // 20)]:
         if r[7] == "NA":
             continue
-        j = idx[r[1]]
+        j = idx[r[0]]
         zn = BN([j], given)[0] if given else np.zeros(0)
         nu = D[j] * b[j] - (zn @ bg if given else 0)
         den = D[j] - (zn @ BNi @ zn if given else 0)

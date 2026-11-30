@@ -363,7 +363,7 @@ public:
         return best;
     }
 
-    // the last conditional statistics of every candidate, by SNP (for the .cma.cojo output)
+    // the last conditional statistics of every candidate, by SNP (for the .cond.tsv output)
     std::unordered_map<int, CondOut> last_cond;
     vector<int> last_cond_set;
 
@@ -640,11 +640,15 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
     if (a.ld_ridge > 0) log_row("LD ridge", "r / (1 + " + fmt_g(a.ld_ridge, 3) + ")");
     if (a.gcta_algo) log_row("Algorithm", "matrices rebuilt and inverted at every step (--algo gcta)");
     const string gsuf = c.gc > 0 ? "_GC" : "";
+    // the outputs: tab-separated, effgwas's column names and order (the user, 2026-11-30); N_EFF is each SNP's effective
+    // sample size from its SE, EA_FREQ_LD the effect allele's frequency in the LD sample
+    const string head = "SNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tN_EFF\tBETA\tSE\tP" + gsuf + "\tEA_FREQ_LD";
     auto common_cols = [&](int j) {
-        const double fr = s.ref_freq[(size_t)j];
-        return s.chr[(size_t)j] + "\t" + s.id[(size_t)j] + "\t" + std::to_string(s.bp[(size_t)j]) + "\t" + s.refA[(size_t)j] + "\t" +
-               gcta_num(s.freq[(size_t)j]) + "\t" + gcta_num(c.b[(size_t)j]) + "\t" + gcta_num(c.se[(size_t)j]) + "\t" + gcta_num(c.p[(size_t)j]) + "\t" +
-               gcta_num(c.Nd[(size_t)j]) + "\t" + (std::isnan(fr) ? string("NA") : gcta_num(fr));
+        const size_t u = (size_t)j;
+        const double fr = s.ref_freq[u];
+        return s.id[u] + "\t" + s.chr[u] + "\t" + std::to_string(s.bp[u]) + "\t" + s.refA[u] + "\t" + s.other[u] + "\t" + gcta_num(s.freq[u]) + "\t" +
+               gcta_num(c.Nd[u]) + "\t" + gcta_num(c.b[u]) + "\t" + gcta_num(c.se[u]) + "\t" + gcta_num(c.p[u]) + "\t" +
+               (std::isnan(fr) ? string("NA") : gcta_num(fr));
     };
     auto write_jma = [&](const vector<int>& slct) {
         Tic t(ST_JOINT);
@@ -653,28 +657,28 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         }
         Eigen::VectorXd bJ, sej, pJ, chiJ;
         c.joint(bJ, sej, pJ, chiJ);
-        string o = "Chr\tSNP\tbp\trefA\tfreq\tb\tse\tp" + gsuf + "\tn\tfreq_geno\tbJ\tbJ_se\tpJ" + gsuf + "\tLD_r\n";
+        string o = head + "\tBETA_J\tSE_J\tP_J" + gsuf + "\tR_NEXT\n";   // R_NEXT: r with the next SNP of the file
         for (size_t i = 0; i < slct.size(); i++) {
             const int j = slct[i];
             o += common_cols(j) + "\t" + gcta_num(bJ((long long)i)) + "\t" + gcta_num(sej((long long)i)) + "\t" + gcta_num(pJ((long long)i)) + "\t" +
                  (i + 1 == slct.size() ? string("0") : gcta_num(c.rr(j, slct[i + 1]))) + "\n";
         }
-        write_out(a.out + ".jma.cojo", o, "Joint effects");
-        o = "SNP\t";
-        for (int j : slct) o += s.id[(size_t)j] + "\t";
+        write_out(a.out + ".joint.tsv", o, "Joint effects");
+        o = "SNP";
+        for (int j : slct) o += "\t" + s.id[(size_t)j];
         o += "\n";
         for (int x : slct) {
-            o += s.id[(size_t)x] + "\t";
-            for (int y : slct) o += gcta_num(c.rr(x, y)) + "\t";
+            o += s.id[(size_t)x];
+            for (int y : slct) o += "\t" + gcta_num(c.rr(x, y));
             o += "\n";
         }
-        write_out(a.out + ".ldr.cojo", o, "LD of the joint-model SNPs");
+        write_out(a.out + ".joint_ld.tsv", o, "LD of the joint-model SNPs");
     };
     struct CmaStats { long long rows = 0, na = 0, below = 0; };
     auto write_cma = [&](const vector<int>& rem) {
         Tic w(ST_WRITE);
         CmaStats st;
-        string o = "Chr\tSNP\tbp\trefA\tfreq\tb\tse\tp" + gsuf + "\tn\tfreq_geno\tbC\tbC_se\tpC" + gsuf + "\n";
+        string o = head + "\tBETA_C\tSE_C\tP_C" + gsuf + "\n";
         for (int j : rem) {
             auto it = c.last_cond.find(j);
             const CondOut cc = it == c.last_cond.end() ? CondOut() : it->second;
@@ -684,7 +688,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
             else { o += gcta_num(cc.b) + "\t" + gcta_num(cc.se) + "\t" + gcta_num(cc.p) + "\n"; st.below += cc.p < c.a.p_cutoff; }
             st.rows++;
         }
-        write_out(a.out + ".cma.cojo", o, "Conditional effects");
+        write_out(a.out + ".cond.tsv", o, "Conditional effects");
         return st;
     };
     auto log_cma = [&](const CmaStats& st, const string& given) {
@@ -720,13 +724,13 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
                 for (size_t x = 0; x < sig.size(); x++) if (x != k) given.push_back(sig[x]);
                 double ve = 0;
                 const vector<CondOut> cc = c.cond_exact(given, ve);
-                string o = "CHR\tSNP\tBP\tEA\tREF\tEA_FREQ\tN\tBETA\tSE\tZ\tP\n";
+                string o = "SNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tN_EFF\tBETA\tSE\tZ\tP\n";
                 for (size_t j = 0; j < m; j++) {
-                    o += s.chr[j] + "\t" + s.id[j] + "\t" + std::to_string(s.bp[j]) + "\t" + s.refA[j] + "\t" + s.other[j] + "\t" + gcta_num(s.freq[j]) + "\t" + gcta_num(c.Nd[j]) + "\t";
+                    o += s.id[j] + "\t" + s.chr[j] + "\t" + std::to_string(s.bp[j]) + "\t" + s.refA[j] + "\t" + s.other[j] + "\t" + gcta_num(s.freq[j]) + "\t" + gcta_num(c.Nd[j]) + "\t";
                     if (cc[j].p > 1.5) o += "NA\tNA\tNA\tNA\n";
                     else o += gcta_num(cc[j].b) + "\t" + gcta_num(cc[j].se) + "\t" + gcta_num(cc[j].b / cc[j].se) + "\t" + gcta_num(cc[j].p) + "\n";
                 }
-                if (a.signal_cond) write_out(a.out + ".signal" + std::to_string(k + 1) + ".cond", o, "");
+                if (a.signal_cond) write_out(a.out + ".signal" + std::to_string(k + 1) + ".tsv", o, "");
                 if (a.cs) {
                     const vector<double> la = c.log_abf(cc);
                     double mx = -INFINITY;
@@ -750,7 +754,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
                 }
             }
             if (a.signal_cond)
-                add_output("Per-signal datasets", a.out + ".signal1.cond" + (sig.size() > 1 ? " to .signal" + std::to_string(sig.size()) + ".cond" : string()));
+                add_output("Per-signal datasets", a.out + ".signal1.tsv" + (sig.size() > 1 ? " to .signal" + std::to_string(sig.size()) + ".tsv" : string()));
         }
         string o = "SIGNAL\tSNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tBETA_J\tSE_J\tP_J\tR2_ALONE" + string(a.cs ? "\tCS_SIZE\tCS_TOP_SNP\tCS_TOP_PP\tSNP_IN_CS" : "") + "\n";
         for (size_t k = 0; k < sig.size(); k++) {
@@ -769,14 +773,17 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         int wid = 3, wea = 2;
         for (int j : sig) { wid = std::max(wid, (int)s.id[(size_t)j].size()); wea = std::max(wea, (int)s.refA[(size_t)j].size()); }
         char b[1024];
-        snprintf(b, sizeof b, "  %-5s%-*s  %-*s  %-11s%-11s%-11s%-11s%s", "#", wid, "SNP", wea, "EA", "BETA_J", "SE_J", "P_J", "R2_ALONE", a.cs ? "CS_SIZE" : "");
+        // the marginal statistics beside the joint ones
+        snprintf(b, sizeof b, "  %-4s%-*s  %-*s  %-9s%-10s%-10s%-10s%-10s%-10s%-10s%-10s%s", "#", wid, "SNP", wea, "EA", "EA_FREQ", "BETA", "SE", "P",
+                 "BETA_J", "SE_J", "P_J", "R2_ALONE", a.cs ? "CS_SIZE" : "");
         log_line(b);
         const size_t show = std::min<size_t>(sig.size(), 30);
         for (size_t k = 0; k < show; k++) {
             const int j = sig[k];
             const long long i = (long long)k;
-            snprintf(b, sizeof b, "  %-5d%-*s  %-*s  %-11s%-11s%-11s%-11s%s", (int)k + 1, wid, s.id[(size_t)j].c_str(), wea, s.refA[(size_t)j].c_str(),
-                     fmt_g(bJ(i), 4).c_str(), fmt_g(sej(i), 4).c_str(), fmt_g(pJ(i), 3).c_str(),
+            snprintf(b, sizeof b, "  %-4d%-*s  %-*s  %-9s%-10s%-10s%-10s%-10s%-10s%-10s%-10s%s", (int)k + 1, wid, s.id[(size_t)j].c_str(), wea,
+                     s.refA[(size_t)j].c_str(), fmt_g(s.freq[(size_t)j], 3).c_str(), fmt_g(c.b[(size_t)j], 4).c_str(), fmt_g(c.se[(size_t)j], 3).c_str(),
+                     fmt_g(c.p[(size_t)j], 3).c_str(), fmt_g(bJ(i), 4).c_str(), fmt_g(sej(i), 3).c_str(), fmt_g(pJ(i), 3).c_str(),
                      fmt_g(c.msx[(size_t)j] * bJ(i) * bJ(i) / c.Vp, 3).c_str(), a.cs ? std::to_string(cs_size[k]).c_str() : "");
             log_line(b);
         }
@@ -816,8 +823,12 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
             log_row("Collinearity cut-off (R2)", fmt_g(a.collinear, 3));
             log_row("Next SNP", a.by_p ? "smallest conditional p (--gcta-compatible)" : "largest conditional z^2");
             c.stepwise(slct, rem, a.alg, top);
-            log_row("Selected", fmt_int((long long)slct.size()));
-            if (!fwd) log_row("Removed by backward elimination", fmt_int(c.n_backward));
+            // a SNP removed by backward elimination does not enter again: entered = selected + removed
+            if (!fwd) {
+                log_row("Entered the model", fmt_int((long long)slct.size() + c.n_backward));
+                log_row("Removed by backward elimination", fmt_int(c.n_backward));
+            }
+            log_row("Selected (final)", fmt_int((long long)slct.size()));
             log_row("Skipped as collinear", fmt_int(c.n_collinear));
             log_row("Skipped: no LD (NA)", fmt_int(c.n_na_ld));
             log_row("LD rows read", fmt_int(ld.rows_read) + " of " + fmt_int((long long)m));
@@ -882,11 +893,11 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         if (pg.empty()) die("none of the SNPs in " + a.cond + " is analysed");
         for (int j : pg) (void)c.R(j);
         for (int j : pg) if (c.unusable[(size_t)j]) die("given SNP " + s.id[(size_t)j] + " has no LD in the LD matrix, or an effective N <= 0");
-        string o = "Chr\tSNP\tbp\trefA\tfreq\tb\tse\tp\n";
+        string o = "SNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tBETA\tSE\tP\n";
         for (int j : pg)
-            o += s.chr[(size_t)j] + "\t" + s.id[(size_t)j] + "\t" + std::to_string(s.bp[(size_t)j]) + "\t" + s.refA[(size_t)j] + "\t" + gcta_num(s.freq[(size_t)j]) +
-                 "\t" + gcta_num(c.b[(size_t)j]) + "\t" + gcta_num(c.se[(size_t)j]) + "\t" + gcta_num(c.p[(size_t)j]) + "\n";
-        write_out(a.out + ".given.cojo", o, "Given SNPs");
+            o += s.id[(size_t)j] + "\t" + s.chr[(size_t)j] + "\t" + std::to_string(s.bp[(size_t)j]) + "\t" + s.refA[(size_t)j] + "\t" + s.other[(size_t)j] + "\t" +
+                 gcta_num(s.freq[(size_t)j]) + "\t" + gcta_num(c.b[(size_t)j]) + "\t" + gcta_num(c.se[(size_t)j]) + "\t" + gcta_num(c.p[(size_t)j]) + "\n";
+        write_out(a.out + ".given.tsv", o, "Given SNPs");
         if (!c.init_B(pg)) die("the given SNPs are collinear (R^2 above --cojo-collinear, or their LD matrix is near singular)");
         const vector<CondOut> cc = c.conditional(rem);
         for (size_t r = 0; r < rem.size(); r++) c.last_cond[rem[r]] = cc[r];

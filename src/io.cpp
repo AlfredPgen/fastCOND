@@ -243,8 +243,8 @@ Snps match_snps(const MaFile& ma, const LdInfo& ld, const string& out, double di
             die(ld.path + ": SNP " + ld.snps[l].id + " appears twice in the LD file's SNP list (rows " + std::to_string(in_ld[ld.snps[l].id] + 1) + " and " +
                 std::to_string(l + 1) + "): its matrix row would be ambiguous");
     Snps s;
-    string bad = "SNP\tEA\tREF\tLD_allele1\tLD_allele2\tLD_chr\tLD_pos\tproblem\n";
-    string badf = "SNP\tEA\tEA_FREQ\tEA_FREQ_LD\tproblem\n";
+    string bad = "SNP\tEA\tREF\tLD_ALLELE1\tLD_ALLELE2\tLD_CHR\tLD_BP\tPROBLEM\n";
+    string badf = "SNP\tEA\tEA_FREQ\tEA_FREQ_LD\tPROBLEM\n";
     for (size_t l = 0; l < ld.snps.size(); l++) {
         const LdSnp& q = ld.snps[l];
         auto it = at.find(q.id);
@@ -280,18 +280,18 @@ Snps match_snps(const MaFile& ma, const LdInfo& ld, const string& out, double di
     mc.dup = (long long)(ma.rows.size() - at.size());
     for (auto& e : at) mc.absent += !in_ld.count(e.first);
     if (mc.bad_alleles + mc.bad_pos) {
-        FILE* f = fopen((out + ".badsnps").c_str(), "wb");
-        if (!f) die("cannot write " + out + ".badsnps");
+        FILE* f = fopen((out + ".badsnps.tsv").c_str(), "wb");
+        if (!f) die("cannot write " + out + ".badsnps.tsv");
         fputs(bad.c_str(), f);
         fclose(f);
-        add_output("Allele or position mismatches", out + ".badsnps");
+        add_output("Allele or position mismatches", out + ".badsnps.tsv");
     }
     if (mc.bad_freq + mc.mono) {
-        FILE* f = fopen((out + ".freq.badsnps").c_str(), "wb");
-        if (!f) die("cannot write " + out + ".freq.badsnps");
+        FILE* f = fopen((out + ".freq_badsnps.tsv").c_str(), "wb");
+        if (!f) die("cannot write " + out + ".freq_badsnps.tsv");
         fputs(badf.c_str(), f);
         fclose(f);
-        add_output("Frequency check failures", out + ".freq.badsnps");
+        add_output("Frequency check failures", out + ".freq_badsnps.tsv");
     }
     return s;
 }

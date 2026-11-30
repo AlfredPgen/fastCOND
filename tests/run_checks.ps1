@@ -19,30 +19,31 @@ function Check([string]$name, [bool]$ok, [string]$detail = '') {
 }
 function Run([string]$out, [string[]]$args_) { & $exe @args_ --out "$o\$out" | Out-Null; if ($LASTEXITCODE -ne 0) { throw "fastCOND failed: $out" } }
 function Same([string]$a, [string]$b) { (Get-FileHash $a).Hash -eq (Get-FileHash $b).Hash }
-function Ids([string]$f) { (Get-Content $f | Select-Object -Skip 1 | ForEach-Object { ($_ -split "`t")[1] }) -join ',' }
+function Ids([string]$f) { (Get-Content $f | Select-Object -Skip 1 | ForEach-Object { ($_ -split "`t")[0] }) -join ',' }
 $base = @('--cojo-file', "$td\r600k.ma", '--ld', "$td\r600k.ld", '--ld-z', "$td\r600k.z")
+$ext = 'joint', 'cond', 'joint_ld'   # the result files OUT.joint.tsv, OUT.cond.tsv, OUT.joint_ld.tsv
 
 # 1. GCTA's rules (--gcta-compatible: smallest p, the SE of an unlinked SNP) against the stored reference; the default
 #    (exact SE); the two algorithms; the inputs
 Run 'slct' ($base + '--cojo-slct')
 Run 'slct_g' ($base + '--cojo-slct', '--gcta-compatible')
 $ref = "$g\tests\ref"
-if (-not (Test-Path "$ref\slct.jma.cojo")) { New-Item -ItemType Directory -Force $ref | Out-Null; foreach ($e in 'jma','cma','ldr') { Copy-Item "$o\slct_g.$e.cojo" "$ref\slct.$e.cojo" }; "(reference stored)" }
-foreach ($e in 'jma','cma','ldr') { Check "--gcta-compatible .$e.cojo equals the reference" (Same "$o\slct_g.$e.cojo" "$ref\slct.$e.cojo") }
-if (-not (Test-Path "$ref\slct_exact.jma.cojo")) { foreach ($e in 'jma','cma','ldr') { Copy-Item "$o\slct.$e.cojo" "$ref\slct_exact.$e.cojo" }; "(reference of the default stored)" }
-foreach ($e in 'jma','cma','ldr') { Check "default (exact SE) .$e.cojo equals its reference" (Same "$o\slct.$e.cojo" "$ref\slct_exact.$e.cojo") }
+if (-not (Test-Path "$ref\slct.joint.tsv")) { New-Item -ItemType Directory -Force $ref | Out-Null; foreach ($e in $ext) { Copy-Item "$o\slct_g.$e.tsv" "$ref\slct.$e.tsv" }; "(reference stored)" }
+foreach ($e in $ext) { Check "--gcta-compatible .$e.tsv equals the reference" (Same "$o\slct_g.$e.tsv" "$ref\slct.$e.tsv") }
+if (-not (Test-Path "$ref\slct_exact.joint.tsv")) { foreach ($e in $ext) { Copy-Item "$o\slct.$e.tsv" "$ref\slct_exact.$e.tsv" }; "(reference of the default stored)" }
+foreach ($e in $ext) { Check "default (exact SE) .$e.tsv equals its reference" (Same "$o\slct.$e.tsv" "$ref\slct_exact.$e.tsv") }
 Run 'slct_gcta' ($base + '--cojo-slct', '--algo', 'gcta')
-foreach ($e in 'jma','cma','ldr') { Check "--algo gcta .$e.cojo equals fast" (Same "$o\slct.$e.cojo" "$o\slct_gcta.$e.cojo") }
+foreach ($e in $ext) { Check "--algo gcta .$e.tsv equals fast" (Same "$o\slct.$e.tsv" "$o\slct_gcta.$e.tsv") }
 Run 'slct_gz' ('--cojo-file', "$td\r600k.ma", '--ld', "$td\r600k.ld.gz", '--ld-z', "$td\r600k.z", '--cojo-slct')
-Check 'gzip text (one member) selects the same' ((Ids "$o\slct.jma.cojo") -eq (Ids "$o\slct_gz.jma.cojo"))
+Check 'gzip text (one member) selects the same' ((Ids "$o\slct.joint.tsv") -eq (Ids "$o\slct_gz.joint.tsv"))
 Run 'slct_bcor' ('--cojo-file', "$td\r600k.ma", '--ld', "$td\r600k.bcor", '--cojo-slct')
-Check 'BCOR selects the same' ((Ids "$o\slct.jma.cojo") -eq (Ids "$o\slct_bcor.jma.cojo"))
+Check 'BCOR selects the same' ((Ids "$o\slct.joint.tsv") -eq (Ids "$o\slct_bcor.joint.tsv"))
 # 2. conditioning on the selected SNPs and their joint analysis reproduce the selection's files
-(Get-Content "$o\slct.jma.cojo" | Select-Object -Skip 1 | ForEach-Object { ($_ -split "`t")[1] }) | Set-Content -Encoding ascii "$o\sel.txt"
+(Get-Content "$o\slct.joint.tsv" | Select-Object -Skip 1 | ForEach-Object { ($_ -split "`t")[0] }) | Set-Content -Encoding ascii "$o\sel.txt"
 Run 'cond' ($base + '--cojo-cond', "$o\sel.txt")
-Check '--cojo-cond on the selected SNPs equals the selection''s .cma' (Same "$o\slct.cma.cojo" "$o\cond.cma.cojo")
+Check '--cojo-cond on the selected SNPs equals the selection''s .cond.tsv' (Same "$o\slct.cond.tsv" "$o\cond.cond.tsv")
 Run 'joint' ($base + '--cojo-joint', '--extract', "$o\sel.txt")
-Check '--cojo-joint of the selected SNPs equals the selection''s .jma' (Same "$o\slct.jma.cojo" "$o\joint.jma.cojo")
+Check '--cojo-joint of the selected SNPs equals the selection''s .joint.tsv' (Same "$o\slct.joint.tsv" "$o\joint.joint.tsv")
 # 3. numbers against numpy
 $r = & $py -P "$g\tests\check_formulas.py" "$td\r600k" "$o\slct_g"
 $mx = [double](($r[0] -split 'bJ ')[1] -split ',')[0]
@@ -57,32 +58,32 @@ foreach ($opt in @(@('exact'), @('resve'), @('exact','resve'))) {
     $bj = [double](($r[0] -split 'bJ ')[1] -split ',')[0]; $sec = [double](($r[1] -split 'max SE ')[1])
     Check "--$($opt -join ' --') equals numpy" ($bj -lt 1e-5 -and $sec -lt 1e-5) "($($r -join '; '))"
     Run ($nm + '_g') ($base + '--cojo-slct', '--algo', 'gcta' + $fl)
-    Check "--$($opt -join ' --'): --algo gcta equals fast" ((Same "$o\$nm.jma.cojo" "$o\${nm}_g.jma.cojo") -and (Same "$o\$nm.cma.cojo" "$o\${nm}_g.cma.cojo"))
+    Check "--$($opt -join ' --'): --algo gcta equals fast" ((Same "$o\$nm.joint.tsv" "$o\${nm}_g.joint.tsv") -and (Same "$o\$nm.cond.tsv" "$o\${nm}_g.cond.tsv"))
 }
 # 4. quality control
 $qc = @{}; Get-Content "$td\r600k.qc.txt" | ForEach-Object { $w = $_ -split ' '; $qc[$w[0]] = $w[1..($w.Count - 1)] }
 Run 'freq' ($base + '--cojo-slct', '--ld-freq', "$td\r600k.freq")
-$bad = Get-Content "$o\freq.freq.badsnps" | Select-Object -Skip 1 | ForEach-Object { ($_ -split "`t")[0] }
+$bad = Get-Content "$o\freq.freq_badsnps.tsv" | Select-Object -Skip 1 | ForEach-Object { ($_ -split "`t")[0] }
 $want = @($qc['bad_freq']) + @($qc['mono'])
 Check 'frequency check drops the 5 shifted and the monomorphic SNP' ((($bad | Sort-Object) -join ',') -eq (($want | Sort-Object) -join ','))
-$cma = Get-Content "$o\freq.cma.cojo" | ForEach-Object { ($_ -split "`t")[1] }
+$cma = Get-Content "$o\freq.cond.tsv" | ForEach-Object { ($_ -split "`t")[0] }
 Check 'dropped SNPs are not in the output' (-not ($want | Where-Object { $cma -contains $_ }))
 Run 'nan' ('--cojo-file', "$td\r600k.ma", '--ld', "$td\r600k.nan.ld", '--ld-z', "$td\r600k.z", '--cojo-slct')
-$sel = (Ids "$o\nan.jma.cojo") -split ','
+$sel = (Ids "$o\nan.joint.tsv") -split ','
 Check 'a SNP without LD (NA) is never selected' (-not ($sel -contains $qc['nan_top'][0])) "(selected: $($sel -join ' '))"
-$row = @(Get-Content "$o\nan.cma.cojo" | Where-Object { ($_ -split "`t")[1] -eq $qc['nan_top'][0] })
+$row = @(Get-Content "$o\nan.cond.tsv" | Where-Object { ($_ -split "`t")[0] -eq $qc['nan_top'][0] })
 Check 'it stays in the conditional output, its result NA' ($row.Count -eq 1 -and $row[0].EndsWith("NA`tNA`tNA"))
 # 5. beyond GCTA: per-signal datasets, credible sets, variance explained, LD check
 Run 'sig' ($base + '--cojo-slct', '--cojo-signal-cond', '--cojo-cs', '--ld-check')
 $sig = Get-Content "$o\sig.signals.tsv" | Select-Object -Skip 1 | ForEach-Object { ,($_ -split "`t") }
-$jma = @{}; Get-Content "$o\sig.jma.cojo" | Select-Object -Skip 1 | ForEach-Object { $w = $_ -split "`t"; $jma[$w[1]] = $w }
+$jma = @{}; Get-Content "$o\sig.joint.tsv" | Select-Object -Skip 1 | ForEach-Object { $w = $_ -split "`t"; $jma[$w[0]] = $w }
 $ok = $true
 for ($k = 1; $k -le $sig.Count; $k++) {
     $snp = $sig[$k - 1][1]
-    $row = Get-Content "$o\sig.signal$k.cond" | Where-Object { ($_ -split "`t")[1] -eq $snp } | ForEach-Object { ,($_ -split "`t") }
-    if ($row[7] -ne $jma[$snp][10] -or $row[8] -ne $jma[$snp][11]) { $ok = $false }
+    $row = Get-Content "$o\sig.signal$k.tsv" | Where-Object { ($_ -split "`t")[0] -eq $snp } | ForEach-Object { ,($_ -split "`t") }
+    if ($row[7] -ne $jma[$snp][11] -or $row[8] -ne $jma[$snp][12]) { $ok = $false }   # BETA SE against BETA_J SE_J
 }
-Check 'each signal''s own row in its .cond equals its joint effect and SE' $ok
+Check 'each signal''s own row in its .signalK.tsv equals its joint effect and SE' $ok
 Check 'every credible set contains its selected SNP' (-not ($sig | Where-Object { $_[14] -ne '1' }))
 $r = & $py -P "$g\tests\check_signals.py" "$td\r600k" "$o\sig"
 $d1 = [double](($r[0] -split 'rel diff ')[1]); $d2 = [double](($r[1] -split 'SE ')[1])

@@ -2,7 +2,7 @@
 
     python -P tests/check_options.py REGION RUN [exact] [resve]
 
-The selected set is read from RUN.jma.cojo. With 'exact', the conditional effect of SNP j is the joint-model effect
+The selected set is read from RUN.joint.tsv. With 'exact', the conditional effect of SNP j is the joint-model effect
 nu_j / (D_j - Z_N,j' B_N^-1 Z_N,j), nu_j = D_j b_j - Z_N,j' bJ, with SE sqrt(Ve / (D_j - Z_N,j' B_N^-1 Z_N,j)).
 With 'resve', Ve = ((d - 1) Vp - sum_k D_k bJ_k b_k) / (d - k), d the median effective N of the selected SNPs."""
 import sys
@@ -27,8 +27,11 @@ Nd = (Vp - h * b ** 2) / (h * se ** 2) + 1
 D = h * Nd
 def BN(a_, c_):
     return np.array([[D[i] if i == j else Rs[i, j] * min(Nd[i], Nd[j]) * np.sqrt(h[i] * h[j]) for j in c_] for i in a_])
-jma = [l.split("\t") for l in open(run + ".jma.cojo").read().splitlines()[1:]]
-S = [idx[r[1]] for r in jma]
+def table(p):   # header -> column index, rows
+    L = [l.split("\t") for l in open(p).read().splitlines()]
+    return {c: i for i, c in enumerate(L[0])}, L[1:]
+hj, jma = table(run + ".joint.tsv")
+S = [idx[r[hj["SNP"]]] for r in jma]
 BNi = np.linalg.inv(BN(S, S))
 bJ = BNi @ (D[S] * b[S])
 Ve = Vp
@@ -36,18 +39,19 @@ if resve:
     d, k = np.median(Nd[S]), len(S)
     Ve = ((d - 1) * Vp - np.sum(D[S] * bJ * b[S])) / (d - k)
 seJ = np.sqrt(Ve * np.diag(BNi))
-gb = np.array([float(r[10]) for r in jma]); gs = np.array([float(r[11]) for r in jma])
+gb = np.array([float(r[hj["BETA_J"]]) for r in jma]); gs = np.array([float(r[hj["SE_J"]]) for r in jma])
 print(f"joint ({len(S)} SNPs, Ve {Ve:.6g}): max rel diff bJ {np.max(np.abs(gb / bJ - 1)):.1e}, SE {np.max(np.abs(gs / seJ - 1)):.1e}")
 db, ds = [], []
-for r in [l.split("\t") for l in open(run + ".cma.cojo").read().splitlines()[1:]]:
-    if r[10] == "NA":
+hc, cma = table(run + ".cond.tsv")
+for r in cma:
+    if r[hc["BETA_C"]] == "NA":
         continue
-    j = idx[r[1]]
+    j = idx[r[hc["SNP"]]]
     zn = BN([j], S)[0]
     nu = D[j] * b[j] - zn @ bJ
     den = D[j] - zn @ BNi @ zn if exact else D[j]
     bc, sc = nu / den, np.sqrt(Ve / den)
     if abs(bc) > 1e-9:
-        db.append(abs(float(r[10]) / bc - 1))
-    ds.append(abs(float(r[11]) / sc - 1))
+        db.append(abs(float(r[hc["BETA_C"]]) / bc - 1))
+    ds.append(abs(float(r[hc["SE_C"]]) / sc - 1))
 print(f"conditional: median rel diff bC {np.median(db):.1e}, max SE {max(ds):.1e}")

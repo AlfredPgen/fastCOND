@@ -134,8 +134,8 @@ for rep in range(a.reps):
     for name, ld, opts in SETTINGS:
         rec = {"rep": rep, "setting": name, "m": m, "n_causal": len(causal)}
         out = run(tag, ld, opts, "slct_" + name, ["--cojo-slct"])
-        if out and os.path.exists(out + ".jma.cojo"):
-            sel = [ids[l.split("\t")[1]] for l in open(out + ".jma.cojo").read().splitlines()[1:]]
+        if out and os.path.exists(out + ".joint.tsv"):
+            sel = [ids[l.split("\t")[0]] for l in open(out + ".joint.tsv").read().splitlines()[1:]]
         else:
             sel = []
         found = int(sum((r2c[sel, q] >= 0.8).any() for q in range(len(causal)))) if sel else 0
@@ -143,17 +143,17 @@ for rep in range(a.reps):
         rec.update(selected=len(sel), found=found, false=false)
         out = run(tag, ld, opts, "cond_" + name, ["--cojo-cond", f"{work}/{tag}.causal"])
         chis, n05 = [], 0
-        if out and os.path.exists(out + ".cma.cojo"):
-            for l in open(out + ".cma.cojo").read().splitlines()[1:]:
-                w = l.split("\t")
-                if w[10] == "NA":
+        if out and os.path.exists(out + ".cond.tsv"):
+            for l in open(out + ".cond.tsv").read().splitlines()[1:]:
+                w = l.split("\t")   # SNP CHR BP EA REF EA_FREQ N_EFF BETA SE P EA_FREQ_LD BETA_C SE_C P_C
+                if w[11] == "NA":
                     continue
-                j = ids[w[1]]
+                j = ids[w[0]]
                 if r2c[j].max() >= 0.8:
                     continue
-                z = float(w[10]) / float(w[11])
+                z = float(w[11]) / float(w[12])
                 chis.append(z * z)
-                n05 += float(w[12]) < 0.05
+                n05 += float(w[13]) < 0.05
         rec.update(null_snps=len(chis), mean_chisq=float(np.mean(chis)) if chis else float("nan"), p05=n05 / max(1, len(chis)))
         rows.append(rec)
     print(f"rep {rep + 1}/{a.reps}: chr{c} {start}, {m} SNPs, {len(causal)} causal", flush=True)

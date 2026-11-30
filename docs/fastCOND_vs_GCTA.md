@@ -35,8 +35,9 @@ the same cross terms. Its standard error is $\sqrt{V_p / D_j}$.
 Selection adds the candidate with the smallest conditional p-value while it is below the cut-off ($5\times10^{-8}$)
 and the candidate passes two checks. Its $R^2$ with the selected SNPs must be at most 0.9. The condition number of the
 selected SNPs' LD matrix must be at most 900. After each addition, selected SNPs whose joint p-value exceeds the
-cut-off are removed. Above a cut-off of $10^{-3}$ the selection is forward only. Both write the same files and columns:
-`.jma.cojo`, `.cma.cojo`, `.ldr.cojo` and `.given.cojo`.
+cut-off are removed. Above a cut-off of $10^{-3}$ the selection is forward only. fastCOND writes the same results as
+tab-separated files with effgwas's column names: `.joint.tsv`, `.cond.tsv`, `.joint_ld.tsv` and `.given.tsv` (GCTA's
+`.jma.cojo`, `.cma.cojo`, `.ldr.cojo` and `.given.cojo`).
 
 # Where they differ
 
@@ -45,7 +46,7 @@ cut-off are removed. Above a cut-off of $10^{-3}$ the selection is forward only.
 | LD | Computed from the reference genotypes (PLINK files), held in memory: for each added SNP, its covariance with every SNP within the window | Read from an LD matrix: fastLD's text matrix (plain, or gzip with one member per row) with its Z file, or BCOR; only the rows of selected SNPs |
 | Row order and alleles | SNP names; the effect allele checked against the `.bim` | The Z file gives the matrix's row order and the alleles that r refers to; both alleles must match, and the position when the summary statistics have it; a name twice in the Z file stops the run |
 | A SNP's variance in $B$ | The reference genotypes' sample variance | $2p(1-p)$ with $p$ from the LD sample's frequencies (or from the GWAS when not given), or the dosage variance itself when given (chromosome X, males coded 0/2) |
-| Frequency check | SNPs whose GWAS and reference frequencies differ by more than 0.2 are dropped | The same, with the LD sample's frequencies from fastLD's frequency file; monomorphic SNPs are dropped too |
+| Frequency check | SNPs whose GWAS and reference frequencies differ by more than 0.2 are dropped | The same, with the LD sample's frequencies that `fastLD --write-freq` writes beside the matrix; monomorphic SNPs are dropped too |
 | A SNP without LD | Not applicable (LD computed from the genotypes) | NA rows in the matrix (fastLD: monomorphic or missing in the LD sample): never selected or conditioned on, its conditional result NA |
 | Next SNP | The smallest conditional p; where p underflows to 0 (a chi-square above about 1,400), the first such SNP in position order | The largest conditional $z^2$, the same choice except at underflow; `--gcta-compatible` gives GCTA's rule (and GCTA's conditional SE) |
 | Conditional SE | $\sqrt{V_p/D_j}$ since 2017, conservative by the factor $1 - R^2$ of the SNP's LD with the selected set | By default the joint-model effect and its exact SE, $\sqrt{V_p\,/\,(D_j - z_{N,j}^\top B_N^{-1} z_{N,j})}$; `--gcta-compatible` gives GCTA's |
@@ -80,19 +81,19 @@ $k$ the SNPs selected so far.
 | In all, $K$ SNPs selected | Time $O(Knm + mK^3)$ | Time $O(mK^2)$ |
 | Memory | The genotypes, $nm/4$ bytes, and the LD of the selected SNPs | The rows of the selected SNPs, $8Km$ bytes, and the reader's index |
 
-**fastCOND on this PC.** A simulated 10-Mb region of 11,448 SNPs (20,000 people), 22 SNPs selected, one thread, the
+**fastCOND on this PC.** A simulated 10-Mb region of 11,448 SNPs (20,000 people), 23 SNPs selected, one thread, the
 second of two runs:
 
 | LD input | Run time | Peak memory |
 |---|---|---|
-| Text matrix, 1.39 GB (rows indexed, 22 parsed) | 0.63 s | 28 MB |
-| fastLD gzip, 464 MB (one member per row; 22 decompressed) | 1.82 s | 77 MB |
-| BCOR, 250 MB, rows read when needed | 1.10 s | 23 MB |
-| BCOR held in memory (`--ld-in-memory`) | 0.20 s | 273 MB |
-| Text matrix, GCTA's matrix steps (`--algo gcta`) | 0.76 s | 28 MB |
+| Text matrix, 1.39 GB (rows indexed, 23 parsed) | 0.63 s | 28 MB |
+| fastLD gzip, 464 MB (one member per row; 23 decompressed) | 1.68 s | 77 MB |
+| BCOR, 250 MB, rows read when needed | 1.06 s | 25 MB |
+| BCOR held in memory (`--ld-in-memory`) | 0.21 s | 275 MB |
+| Text matrix, GCTA's matrix steps (`--algo gcta`) | 0.73 s | 28 MB |
 
-With 22 SNPs selected, the matrix steps cost little in either form. The text run's time is mostly the indexing of the
-matrix file (0.52 s). Each input selects the same 22 SNPs, and GCTA's matrix steps give byte-identical files.
+With 23 SNPs selected, the matrix steps cost little in either form. The text run's time is mostly the indexing of the
+matrix file (0.52 s). Each input selects the same 23 SNPs, and GCTA's matrix steps give byte-identical files.
 
 **GCTA's time and memory** on the same regions, from the PLINK files of the same people, come from the cluster run.
 

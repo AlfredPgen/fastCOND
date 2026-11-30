@@ -2,10 +2,14 @@
 
     python -P tests/check_formulas.py testdata/r600k out/t_fast [out/t_bcor]
 
-Reads OUT.ma, OUT.ld and OUT.z of a test region and fastCOND's .jma.cojo and .cma.cojo; recomputes bJ, its SE and the
+Reads OUT.ma, OUT.ld and OUT.z of a test region and fastCOND's .joint.tsv and .cond.tsv; recomputes bJ, its SE and the
 conditional bC and SE of every remaining SNP from the selected set; prints the largest relative differences."""
 import sys
 import numpy as np
+
+def table(p):   # header -> column index, rows
+    L = [l.split("\t") for l in open(p).read().splitlines()]
+    return {c: i for i, c in enumerate(L[0])}, L[1:]
 
 reg, run = sys.argv[1], sys.argv[2]
 ma = [l.split() for l in open(reg + ".ma").read().splitlines()[1:]]
@@ -27,8 +31,8 @@ Nd = (Vp - h * b ** 2) / (h * se ** 2) + 1
 D = h * Nd
 names = [r[0] for r in z]
 
-jma = [l.split("\t") for l in open(run + ".jma.cojo").read().splitlines()[1:]]
-S = [idx[r[1]] for r in jma]
+hj, jma = table(run + ".joint.tsv")
+S = [idx[r[hj["SNP"]]] for r in jma]
 k = len(S)
 BN = np.empty((k, k))
 for a_, i in enumerate(S):
@@ -37,28 +41,28 @@ for a_, i in enumerate(S):
 BNi = np.linalg.inv(BN)
 bJ = BNi @ (D[S] * b[S])
 seJ = np.sqrt(Vp * np.diag(BNi))
-got_bJ = np.array([float(r[10]) for r in jma]); got_seJ = np.array([float(r[11]) for r in jma])
+got_bJ = np.array([float(r[hj["BETA_J"]]) for r in jma]); got_seJ = np.array([float(r[hj["SE_J"]]) for r in jma])
 print(f"joint: {k} SNPs; max rel diff bJ {np.max(np.abs(got_bJ / bJ - 1)):.2e}, SE {np.max(np.abs(got_seJ / seJ - 1)):.2e}")
 
-cma = [l.split("\t") for l in open(run + ".cma.cojo").read().splitlines()[1:]]
+hc, cma = table(run + ".cond.tsv")
 db, ds, na = [], [], 0
 for r in cma:
-    j = idx[r[1]]
-    if r[10] == "NA":
+    j = idx[r[hc["SNP"]]]
+    if r[hc["BETA_C"]] == "NA":
         na += 1
         continue
     ZN = np.array([Rs[i, j] * min(Nd[i], Nd[j]) * np.sqrt(h[i] * h[j]) for i in S])
     bC = b[j] - ZN @ bJ / D[j]
     sC = np.sqrt(Vp / D[j])
     if abs(bC) > 1e-12:
-        db.append(abs(float(r[10]) / bC - 1))
-    ds.append(abs(float(r[11]) / sC - 1))
+        db.append(abs(float(r[hc["BETA_C"]]) / bC - 1))
+    ds.append(abs(float(r[hc["SE_C"]]) / sC - 1))
 print(f"conditional: {len(cma)} SNPs ({na} NA); max rel diff bC {max(db):.2e} (median {np.median(db):.1e}), SE {max(ds):.2e}")
 if len(sys.argv) > 3:
-    other = sys.argv[3]
-    a = {r[1]: r for r in jma}
-    o = {l.split('\t')[1]: l.split('\t') for l in open(other + ".jma.cojo").read().splitlines()[1:]}
+    ho, orows = table(sys.argv[3] + ".joint.tsv")
+    a = {r[hj["SNP"]]: r for r in jma}
+    o = {r[ho["SNP"]]: r for r in orows}
     print("selected sets equal:", set(a) == set(o))
     for key in a:
         if key in o:
-            print(f"  {key}: bJ {a[key][10]} vs {o[key][10]}, pJ {a[key][12]} vs {o[key][12]}")
+            print(f"  {key}: bJ {a[key][hj['BETA_J']]} vs {o[key][ho['BETA_J']]}, pJ {a[key][hj['P_J']]} vs {o[key][ho['P_J']]}")
