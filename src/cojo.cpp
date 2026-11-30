@@ -47,6 +47,12 @@ public:
     vector<char> unusable;               // effective N <= 0, or no LD (NA in the LD file: monomorphic or missing there)
     double Vp = 0, Ve = 0, gc = -1, shrink = 1.0;
     long long n_backward = 0, n_collinear = 0, n_cond = 0, n_insert = 0, n_bad_nd = 0, n_na_ld = 0, n_ve_fallback = 0;
+    // the selection's steps, for the log: a SNP entered on its marginal z ('m') or conditional z ('c'), or was removed
+    // by backward elimination on its joint P ('r'); removed SNPs do not enter again and are reported in the
+    // conditional output, conditional on the final set
+    struct Step { char kind; int snp; double stat; };
+    vector<Step> steps;
+    vector<int> eliminated;
     std::unordered_map<int, vector<double>> rows;
 
     // the matrices of the selected SNPs `cur` (ascending, as GCTA keeps them)
@@ -106,7 +112,10 @@ public:
             const double fr = s.ref_freq[j], vr = s.ref_var[j];
             msxb[j] = std::isnan(fr) ? msx[j] : 2.0 * fr * (1.0 - fr);
             if (std::isfinite(vr) && vr > 0) msx[j] = msxb[j] = vr;   // the dosage variance itself (X: males 0/2)
-            Nd[j] = (Vp - msx[j] * b[j] * b[j]) / (msx[j] * se[j] * se[j]) + 1;   // GCTA, Yang et al. 2012 eq. 13
+            // GCTA (Yang et al. 2012 eq. 13) inverts the SE of an ordinary regression; with score-test SEs (the null model's
+            // residual variance: effgwas, REGENIE, BOLT) it gives N (1 - R2_j), far too small for a SNP that explains much
+            // of the variance; --n-from-column takes the GWAS's N instead
+            Nd[j] = a.n_from_col ? s.n_o[j] : (Vp - msx[j] * b[j] * b[j]) / (msx[j] * se[j] * se[j]) + 1;
             DN[j] = msx[j] * Nd[j];
             if (!(Nd[j] > 0) || !(DN[j] > 0) || !(msxb[j] > 0) || !std::isfinite(DN[j])) { unusable[j] = 1; n_bad_nd++; }
         }
@@ -382,6 +391,7 @@ public:
             const size_t k = pick_entry(c, alive);
             if (k == c.size() || c[k].p >= a.p_cutoff) { prune(); return false; }
             if (insert(rem[k])) {
+                steps.push_back({'c', rem[k], c[k].se > 0 ? c[k].b / c[k].se : NAN});
                 slct.push_back(rem[k]);
                 std::stable_sort(slct.begin(), slct.end());
                 drop[k] = 1;
@@ -405,6 +415,8 @@ public:
                 if (a.by_p ? pJ(i) > pJ(k) : chiJ(i) < chiJ(k)) k = i;
             if (pJ(k) > a.p_cutoff) {
                 n_backward++;
+                steps.push_back({'r', slct[(size_t)k], pJ(k)});
+                eliminated.push_back(slct[(size_t)k]);
                 erase(slct[(size_t)k]);
                 slct.erase(slct.begin() + k);
             } else break;
@@ -426,6 +438,7 @@ public:
                 if (unusable[(size_t)x]) continue;   // no LD for it: it stays among the candidates, never chosen
                 rem.erase(rem.begin() + (long long)k);
                 slct.push_back(x);
+                steps.push_back({'m', x, b[(size_t)x] / se[(size_t)x]});
                 return true;
             }
         };
@@ -524,6 +537,22 @@ public:
             for (size_t y = 0; y < set.size(); y++)
                 v += bJ((long long)x) * bJ((long long)y) * (x == y ? msx[(size_t)set[x]] : rr(set[x], set[y]) * std::sqrt(msx[(size_t)set[x]] * msx[(size_t)set[y]]));
         return v / Vp;
+    }
+    // per SNP of `set`: the variance explained that is lost when it is dropped from the joint model and the others are
+    // refitted, bJ_k^2 / (C^-1)_kk / Vp; between 0 and the joint variance explained (2pq bJ^2 / Vp, which ignores the
+    // LD between the signals, exceeds 1 where signals in LD have opposite joint effects)
+    vector<double> unique_r2(const vector<int>& set, const VectorXd& bJ) {
+        const long long k = (long long)set.size();
+        MatrixXd C(k, k);
+        for (long long x = 0; x < k; x++)
+            for (long long y = 0; y < k; y++) {
+                const int i = set[(size_t)x], j = set[(size_t)y];
+                C(x, y) = x == y ? msx[(size_t)i] : rr(i, j) * std::sqrt(msx[(size_t)i] * msx[(size_t)j]);
+            }
+        const MatrixXd Ci = C.ldlt().solve(MatrixXd::Identity(k, k));
+        vector<double> u((size_t)k, NAN);
+        for (long long x = 0; x < k; x++) if (Ci(x, x) > 0) u[(size_t)x] = bJ(x) * bJ(x) / Ci(x, x) / Vp;
+        return u;
     }
     // --ld-check: under z ~ N(R theta, R + lambda I), each SNP's z given all others: residual (Omega z)_j / Omega_jj,
     // statistic T_j = (Omega z)_j^2 / Omega_jj (chi-square 1 df without effects; large for a z inconsistent with the
@@ -633,6 +662,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
     if (n_rv == m) sv = "dosage variance in the LD sample (allele2_var)";
     else if (n_rv > 0) sv += "; dosage variance for " + fmt_int((long long)n_rv) + " SNPs";
     log_row("SNP variances", sv);
+    log_row("Effective N", a.n_from_col ? "the N column (--n-from-column)" : "from each SNP's SE");
     log_row("Effective N <= 0 (left out)", fmt_int(c.n_bad_nd));
     log_row("Conditional effects", a.exact ? "joint-model effects with exact SEs" : "SE as if unlinked to the selected SNPs (conservative; --gcta-compatible)");
     log_row("Residual variance", a.residual_ve ? "after the selected SNPs (--cojo-residual-ve)" : "phenotypic variance");
@@ -707,10 +737,12 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         if (!c.have_B || c.cur != sig) { if (!c.init_B(sig)) return st; }
         Eigen::VectorXd bJ, sej, pJ, chiJ;
         double r2 = 0;
+        vector<double> ru;
         {
             Tic t(ST_JOINT);
             c.joint(bJ, sej, pJ, chiJ);
             r2 = c.joint_r2(sig, bJ);
+            ru = c.unique_r2(sig, bJ);
         }
         const bool per = a.signal_cond || a.cs;
         vector<long long> cs_size(sig.size(), 0);
@@ -756,12 +788,12 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
             if (a.signal_cond)
                 add_output("Per-signal datasets", a.out + ".signal1.tsv" + (sig.size() > 1 ? " to .signal" + std::to_string(sig.size()) + ".tsv" : string()));
         }
-        string o = "SIGNAL\tSNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tBETA_J\tSE_J\tP_J\tR2_ALONE" + string(a.cs ? "\tCS_SIZE\tCS_TOP_SNP\tCS_TOP_PP\tSNP_IN_CS" : "") + "\n";
+        string o = "SIGNAL\tSNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tBETA_J\tSE_J\tP_J\tR2_UNIQUE" + string(a.cs ? "\tCS_SIZE\tCS_TOP_SNP\tCS_TOP_PP\tSNP_IN_CS" : "") + "\n";
         for (size_t k = 0; k < sig.size(); k++) {
             const int j = sig[k];
             o += std::to_string(k + 1) + "\t" + s.id[(size_t)j] + "\t" + s.chr[(size_t)j] + "\t" + std::to_string(s.bp[(size_t)j]) + "\t" + s.refA[(size_t)j] + "\t" +
                  s.other[(size_t)j] + "\t" + gcta_num(s.freq[(size_t)j]) + "\t" + gcta_num(bJ((long long)k)) + "\t" + gcta_num(sej((long long)k)) + "\t" +
-                 gcta_num(pJ((long long)k)) + "\t" + gcta_num(c.msx[(size_t)j] * bJ((long long)k) * bJ((long long)k) / c.Vp);
+                 gcta_num(pJ((long long)k)) + "\t" + (std::isfinite(ru[k]) ? gcta_num(ru[k]) : string("NA"));
             if (a.cs) o += "\t" + std::to_string(cs_size[k]) + "\t" + cs_top[k] + "\t" + cs_top_pp[k] + "\t" + std::to_string(in_cs[k]);
             o += "\n";
         }
@@ -775,7 +807,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         char b[1024];
         // the marginal statistics beside the joint ones
         snprintf(b, sizeof b, "  %-4s%-*s  %-*s  %-9s%-10s%-10s%-10s%-10s%-10s%-10s%-10s%s", "#", wid, "SNP", wea, "EA", "EA_FREQ", "BETA", "SE", "P",
-                 "BETA_J", "SE_J", "P_J", "R2_ALONE", a.cs ? "CS_SIZE" : "");
+                 "BETA_J", "SE_J", "P_J", "R2_UNIQUE", a.cs ? "CS_SIZE" : "");
         log_line(b);
         const size_t show = std::min<size_t>(sig.size(), 30);
         for (size_t k = 0; k < show; k++) {
@@ -784,7 +816,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
             snprintf(b, sizeof b, "  %-4d%-*s  %-*s  %-9s%-10s%-10s%-10s%-10s%-10s%-10s%-10s%s", (int)k + 1, wid, s.id[(size_t)j].c_str(), wea,
                      s.refA[(size_t)j].c_str(), fmt_g(s.freq[(size_t)j], 3).c_str(), fmt_g(c.b[(size_t)j], 4).c_str(), fmt_g(c.se[(size_t)j], 3).c_str(),
                      fmt_g(c.p[(size_t)j], 3).c_str(), fmt_g(bJ(i), 4).c_str(), fmt_g(sej(i), 3).c_str(), fmt_g(pJ(i), 3).c_str(),
-                     fmt_g(c.msx[(size_t)j] * bJ(i) * bJ(i) / c.Vp, 3).c_str(), a.cs ? std::to_string(cs_size[k]).c_str() : "");
+                     std::isfinite(ru[k]) ? fmt_g(ru[k], 3).c_str() : "NA", a.cs ? std::to_string(cs_size[k]).c_str() : "");
             log_line(b);
         }
         if (sig.size() > show) log_line("  ... " + fmt_int((long long)(sig.size() - show)) + " more in " + a.out + ".signals.tsv");
@@ -832,6 +864,24 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
             log_row("Skipped as collinear", fmt_int(c.n_collinear));
             log_row("Skipped: no LD (NA)", fmt_int(c.n_na_ld));
             log_row("LD rows read", fmt_int(ld.rows_read) + " of " + fmt_int((long long)m));
+            // every step: which SNP entered (and on what z) or was removed (and its joint P)
+            if (!c.steps.empty()) {
+                int w = 3;
+                for (auto& e : c.steps) w = std::max(w, (int)s.id[(size_t)e.snp].size());
+                char b[512];
+                log_line("");
+                snprintf(b, sizeof b, "  %-6s%-10s%-*s  %s", "Step", "Action", w, "SNP", "On");
+                log_line(b);
+                const size_t show = std::min<size_t>(c.steps.size(), 60);
+                for (size_t i = 0; i < show; i++) {
+                    const auto& e = c.steps[i];
+                    const string on = e.kind == 'm' ? "marginal z " + fmt_g(e.stat, 4) : e.kind == 'c' ? "conditional z " + fmt_g(e.stat, 4)
+                                                                                                  : "joint P " + fmt_g(e.stat, 3) + " (above the cut-off)";
+                    snprintf(b, sizeof b, "  %-6d%-10s%-*s  %s", (int)i + 1, e.kind == 'r' ? "removed" : "entered", w, s.id[(size_t)e.snp].c_str(), on.c_str());
+                    log_line(b);
+                }
+                if (c.steps.size() > show) log_line("  ... " + fmt_int((long long)(c.steps.size() - show)) + " more steps");
+            }
             show_joint_p = fwd;
             if (slct.empty()) return 0;
         } else {
@@ -866,17 +916,28 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         const bool cma = a.slct && a.alg != 2;
         CmaStats cst;
         if (cma) {
-            if (c.last_cond_set != c.cur && !rem.empty()) {   // the conditional results are given for the final set
-                const vector<CondOut> cc = c.conditional(rem);
+            // the conditional results for the final set: every SNP not selected, including those that backward
+            // elimination removed (GCTA leaves them out of its output)
+            vector<int> out_rem = rem;
+            out_rem.insert(out_rem.end(), c.eliminated.begin(), c.eliminated.end());
+            std::sort(out_rem.begin(), out_rem.end());
+            if ((c.last_cond_set != c.cur || !c.eliminated.empty()) && !out_rem.empty()) {
+                const vector<CondOut> cc = c.conditional(out_rem);
                 c.last_cond.clear();
-                for (size_t r = 0; r < rem.size(); r++) c.last_cond[rem[r]] = cc[r];
+                for (size_t r = 0; r < out_rem.size(); r++) c.last_cond[out_rem[r]] = cc[r];
             }
-            cst = write_cma(rem);
+            cst = write_cma(out_rem);
         }
         const SignalStats st = signals_out(slct, show_joint_p);
         if (cma) {
             log_section("Conditional analysis (given the selected SNPs)");
             log_cma(cst, "selected");
+            if (!c.eliminated.empty()) {
+                string names;
+                for (size_t i = 0; i < c.eliminated.size() && i < 5; i++) names += (i ? ", " : "") + s.id[(size_t)c.eliminated[i]];
+                if (c.eliminated.size() > 5) names += ", ...";
+                log_row("Of them removed in the selection", fmt_int((long long)c.eliminated.size()) + " (" + names + ")");
+            }
         }
         if (a.cs) {
             log_section("Credible sets");

@@ -98,8 +98,13 @@ if worst(out[0], "bJ ", "SE ") > 1e-5 or worst(out[1], "bC ", "max SE ") > 1e-5:
     bad.append("default (exact SE)")
 out = check("check_signals.py", reg, d)
 print("signals:", " | ".join(out))
-if worst(out[0], "rel diff ") > 1e-5 or worst(out[1], "SE ") > 1e-5:
+if worst(out[0], "rel diff ", "R2_UNIQUE max rel diff ") > 1e-5 or worst(out[1], "SE ") > 1e-5:
     bad.append("signals")
+nv = run("ncol_resve", "--n-from-column", "--cojo-residual-ve")
+out = check("check_options.py", reg, nv, "exact", "resve", "ncol")
+print("--n-from-column --cojo-residual-ve:", " | ".join(out))
+if worst(out[0], "bJ ", "SE ") > 1e-5 or worst(out[1], "bC ", "max SE ") > 1e-5:
+    bad.append("--n-from-column --cojo-residual-ve")
 sel = [l.split("\t")[0] for l in open(d + ".joint.tsv").read().splitlines()[1:]]
 print(f"selected {len(sel)}: {' '.join(sel)} (causal {' '.join(names[c] for c in causal)})")
 if not sel:

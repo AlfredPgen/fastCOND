@@ -43,21 +43,26 @@ of `--bfile`.
 | Condition on given SNPs | `--cojo-cond SNPLIST` | `OUT.given.tsv`, `OUT.cond.tsv` |
 | Joint analysis of SNPs | `--cojo-joint` (all SNPs, or `--extract SNPLIST`) | `OUT.joint.tsv`, `OUT.joint_ld.tsv`, `OUT.signals.tsv` |
 
-Every run writes `OUT.log`. It records the inputs, the SNP matching, the model, the results as tables, the output
-files, and the time and memory of each stage.
+Every run writes `OUT.log`. It records the inputs, the SNP matching, the model, each step of the selection (the SNP
+that entered or was removed, and on which statistic), the results as tables, the output files, and the time and
+memory of each stage.
+
+For summary statistics from a score test (effgwas, REGENIE, BOLT-LMM) and an LD matrix of the GWAS's own people, add
+`--n-from-column --cojo-residual-ve` (see [The model](#the-model)).
 
 ## Output files
 
 The outputs are tab-separated, with the column names of effgwas. `N_EFF` is each SNP's effective sample size,
-estimated from its SE. `EA_FREQ_LD` is the effect allele's frequency in the LD sample (`NA` without `--ld-freq`).
+estimated from its SE (the N column with `--n-from-column`). `EA_FREQ_LD` is the effect allele's frequency in the LD
+sample (`NA` without `--ld-freq`).
 
 | File | Columns |
 |---|---|
 | `OUT.joint.tsv` | `SNP CHR BP EA REF EA_FREQ N_EFF BETA SE P EA_FREQ_LD BETA_J SE_J P_J R_NEXT`: the marginal and joint effects of the selected SNPs; `R_NEXT` is the LD r with the next SNP of the file |
-| `OUT.cond.tsv` | `SNP CHR BP EA REF EA_FREQ N_EFF BETA SE P EA_FREQ_LD BETA_C SE_C P_C`: every other SNP's effect conditional on the selected (or given) SNPs; `NA` where it is collinear with them or has no LD |
+| `OUT.cond.tsv` | `SNP CHR BP EA REF EA_FREQ N_EFF BETA SE P EA_FREQ_LD BETA_C SE_C P_C`: every other SNP's effect conditional on the selected (or given) SNPs, including SNPs removed by backward elimination; `NA` where it is collinear with them or has no LD |
 | `OUT.joint_ld.tsv` | `SNP` and one column per selected SNP: their LD matrix |
 | `OUT.given.tsv` | `SNP CHR BP EA REF EA_FREQ BETA SE P`: the given SNPs of `--cojo-cond` |
-| `OUT.signals.tsv` | `SIGNAL SNP CHR BP EA REF EA_FREQ BETA_J SE_J P_J R2_ALONE`, and with `--cojo-cs` `CS_SIZE CS_TOP_SNP CS_TOP_PP SNP_IN_CS` |
+| `OUT.signals.tsv` | `SIGNAL SNP CHR BP EA REF EA_FREQ BETA_J SE_J P_J R2_UNIQUE`, and with `--cojo-cs` `CS_SIZE CS_TOP_SNP CS_TOP_PP SNP_IN_CS` |
 | `OUT.badsnps.tsv`, `OUT.freq_badsnps.tsv` | the SNPs dropped for their alleles or position, and by the frequency check |
 
 With `--cojo-gc`, the P columns are named `P_GC`, `P_J_GC` and `P_C_GC`.
@@ -100,7 +105,8 @@ on. Its conditional result is NA.
 | `--cojo-wind` | 10000 (kb) | LD beyond it, and between chromosomes, taken as 0 |
 | `--cojo-gc [VAL]` | off | genomic control |
 | `--gcta-compatible` | off | GCTA's rules: the next SNP is the one with the smallest p, and conditional SEs are those of a SNP unlinked to the selected ones. By default the next SNP has the largest conditional $z^2$. That is the same choice except where p underflows to 0 (z above 37), where GCTA takes the first such SNP in position order. The default conditional effects and SEs are those of the joint model of the SNP and the selected ones; `--cojo-exact` keeps them with `--gcta-compatible` |
-| `--cojo-residual-ve` | off | the residual variance after the selected SNPs instead of the phenotypic variance |
+| `--cojo-residual-ve` | off | the residual variance after the selected SNPs instead of the phenotypic variance; for an LD matrix of the GWAS's own people. It matters where the signals explain much of the variance, as at a strong cis-pQTL |
+| `--n-from-column` | off | each SNP's effective N from the N column instead of its SE; for score-test SEs (see [The model](#the-model)) |
 | `--ld-ridge L` | 0 | off-diagonal r multiplied by $1/(1+L)$, for an LD panel that is not the GWAS sample |
 | `--ld-in-memory` | off | BCOR: hold the whole matrix (fastest when many rows are needed) |
 | `--algo gcta` | fast | GCTA's own matrix steps, for timing comparisons; the results are the same |
@@ -113,6 +119,14 @@ sample size $N_j$. With $h_j = 2f_j(1-f_j)$, the phenotypic variance is $V_p = \
 N_j b_j^2/(N_j-1))$. Each SNP's effective sample size is $N_j^* = (V_p - h_j b_j^2)/(h_j s_j^2) + 1$, and
 $D_j = h_j N_j^*$.
 
+That formula inverts the SE of an ordinary regression, whose residual variance excludes the SNP's own effect. A
+score test (effgwas, REGENIE, BOLT-LMM) uses the residual variance of the null model, so its SE gives
+$N_j^* \approx N_j(1 - R_j^2)$ for a SNP that explains $R_j^2$ of the variance. For a SNP that explains 75%, $N_j^*$
+is a quarter of $N_j$: its joint effect then has too large an SE, and backward elimination can remove it.
+`--n-from-column` sets $N_j^* = N_j$. With the frequencies of `fastLD --write-freq` (`--ld-freq`), $h_j$ is the
+dosage variance in the LD sample. For an LD matrix of the GWAS's own people, $D_j = N_j h_j$ is then the SNP's sum of
+squares in those people.
+
 For the selected set $S$, $B_N$ has $D_j$ on its diagonal and $r_{ij}\min(N_i^*,N_j^*)\sqrt{h_i h_j}$ off it. The joint
 effects are $b_J = B_N^{-1}D_S b_S$, with variances $V_p\,\mathrm{diag}(B_N^{-1})$. For a SNP $j$ outside $S$, with
 $z_{N,j}$ its column of the same cross terms:
@@ -124,13 +138,16 @@ $z_{N,j}$ its column of the same cross terms:
 
 Selection adds the strongest candidate while its p-value is below the cut-off and it passes GCTA's two checks. Its
 $R^2$ with the selected SNPs must be at most 0.9, and the selected SNPs' LD matrix must have a condition number of at
-most 900. After each addition, selected SNPs whose joint p-value exceeds the cut-off are removed. Above a cut-off of
-$10^{-3}$ the selection is forward only.
+most 900. After each addition, selected SNPs whose joint p-value exceeds the cut-off are removed; they do not enter
+again, and `OUT.cond.tsv` gives their effects conditional on the final set. Above a cut-off of $10^{-3}$ the selection
+is forward only.
 
 ## Per-signal outputs
 
-With `--cojo-slct` or `--cojo-joint`, `OUT.signals.tsv` lists each signal's joint effect and the variance it explains
-alone, $h_j b_{J,j}^2/V_p$. The log gives the variance the signals explain jointly, LD included, $b_J^\top C b_J/V_p$.
+With `--cojo-slct` or `--cojo-joint`, `OUT.signals.tsv` lists each signal's joint effect and `R2_UNIQUE`: the
+variance explained that is lost when the signal is dropped from the joint model and the others are refitted,
+$b_{J,k}^2 / (C^{-1})_{kk} / V_p$, with $C$ the signals' genotype covariance. The log gives the variance the signals
+explain jointly, LD included, $b_J^\top C b_J/V_p$.
 
 | Option | Output | Use |
 |---|---|---|
@@ -145,6 +162,7 @@ alone, $h_j b_{J,j}^2/V_p$. The log gives the variance the signals explain joint
 | LD | Computed from the reference genotypes held in memory: for each added SNP, its covariance with every SNP in the window | Read from the LD matrix: only the rows of selected SNPs |
 | Matching | SNP names; the effect allele checked against the `.bim` | The Z file gives row order and alleles; both alleles, and the position when given, must match; a name twice in the Z file stops the run |
 | A SNP's variance in $B$ | The reference genotypes' sample variance | $2p(1-p)$ from the LD sample's frequencies (else the GWAS's), or the dosage variance when given |
+| Effective N | From each SNP's SE, as for an ordinary regression | The same, or the N column (`--n-from-column`) for score-test SEs |
 | Next SNP | Smallest conditional p | Largest conditional $z^2$ |
 | Conditional SE | As if the SNP were unlinked to the selected ones | Exact, from the joint model |
 | LD panel other than the GWAS sample | No option | `--ld-ridge` |
@@ -205,8 +223,9 @@ the better SNP.
 ## Validation and tests
 
 The checks in `tests/` run on simulated regions:
-- Joint and conditional effects, SEs and p-values, in both forms, match an independent implementation of the
-  formulas to the six printed digits.
+- Joint and conditional effects, SEs and p-values, in both forms and with `--cojo-residual-ve` and
+  `--n-from-column`, match an independent implementation of the formulas to the six printed digits. So do the joint
+  variance explained and `R2_UNIQUE`.
 - The fast and GCTA forms of the matrix steps give byte-identical files.
 - Text, gzipped text and BCOR select the same SNPs.
 - Conditioning on the selected SNPs, and their joint analysis, reproduce the selection's own files.

@@ -23,13 +23,22 @@ Nd = (Vp - h * b ** 2) / (h * se ** 2) + 1
 D = h * Nd
 def BN(a_, c_):
     return np.array([[D[i] if i == j else Rs[i, j] * min(Nd[i], Nd[j]) * np.sqrt(h[i] * h[j]) for j in c_] for i in a_])
-sig = [idx[l.split("\t")[1]] for l in open(run + ".signals.tsv").read().splitlines()[1:]]
+L = [l.split("\t") for l in open(run + ".signals.tsv").read().splitlines()]
+sig = [idx[r[L[0].index("SNP")]] for r in L[1:]]
 bJ = np.linalg.solve(BN(sig, sig), D[sig] * b[sig])
 C = Rs[np.ix_(sig, sig)] * np.sqrt(np.outer(h[sig], h[sig]))
 r2 = bJ @ C @ bJ / Vp
 log = open(run + ".log").read()
 got = float(log.split("Variance explained jointly")[1].split()[0])
-print(f"joint R2: numpy {r2:.6g}, fastCOND {got:.6g}, rel diff {abs(got / r2 - 1):.1e}")
+# each signal's R2_UNIQUE: the joint R2 lost when it is dropped and the others are refitted (cov(x, y) = C bJ)
+def r2_of(o):
+    if not o:
+        return 0.0
+    cy = (C @ bJ)[o]
+    return cy @ np.linalg.solve(C[np.ix_(o, o)], cy) / Vp
+uq = np.array([r2 - r2_of([x for x in range(len(sig)) if x != k]) for k in range(len(sig))])
+gu = np.array([float(r[L[0].index("R2_UNIQUE")]) for r in L[1:]])
+print(f"joint R2: numpy {r2:.6g}, fastCOND {got:.6g}, rel diff {abs(got / r2 - 1):.1e}; R2_UNIQUE max rel diff {np.max(np.abs(gu / uq - 1)):.1e}")
 worst = 0.0
 for k, s in enumerate(sig):
     given = [x for x in sig if x != s]

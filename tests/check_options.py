@@ -1,15 +1,16 @@
 """numpy check of fastCOND's --cojo-exact and --cojo-residual-ve numbers (simulated data).
 
-    python -P tests/check_options.py REGION RUN [exact] [resve]
+    python -P tests/check_options.py REGION RUN [exact] [resve] [ncol]
 
 The selected set is read from RUN.joint.tsv. With 'exact', the conditional effect of SNP j is the joint-model effect
 nu_j / (D_j - Z_N,j' B_N^-1 Z_N,j), nu_j = D_j b_j - Z_N,j' bJ, with SE sqrt(Ve / (D_j - Z_N,j' B_N^-1 Z_N,j)).
-With 'resve', Ve = ((d - 1) Vp - sum_k D_k bJ_k b_k) / (d - k), d the median effective N of the selected SNPs."""
+With 'resve', Ve = ((d - 1) Vp - sum_k D_k bJ_k b_k) / (d - k), d the median effective N of the selected SNPs.
+With 'ncol' (--n-from-column), each SNP's effective N is its N column, not (Vp - h b^2) / (h se^2) + 1."""
 import sys
 import numpy as np
 
 reg, run = sys.argv[1], sys.argv[2]
-exact, resve = "exact" in sys.argv[3:], "resve" in sys.argv[3:]
+exact, resve, ncol = "exact" in sys.argv[3:], "resve" in sys.argv[3:], "ncol" in sys.argv[3:]
 ma = [l.split() for l in open(reg + ".ma").read().splitlines()[1:]]
 z = [l.split() for l in open(reg + ".z").read().splitlines()[1:]]
 R = np.loadtxt(reg + ".ld")
@@ -23,7 +24,7 @@ for r in ma:
 Rs = R * np.outer(sign, sign)
 h = 2 * f * (1 - f)
 Vp = np.median(h * N * se ** 2 + h * b ** 2 * N / (N - 1))
-Nd = (Vp - h * b ** 2) / (h * se ** 2) + 1
+Nd = N.copy() if ncol else (Vp - h * b ** 2) / (h * se ** 2) + 1
 D = h * Nd
 def BN(a_, c_):
     return np.array([[D[i] if i == j else Rs[i, j] * min(Nd[i], Nd[j]) * np.sqrt(h[i] * h[j]) for j in c_] for i in a_])

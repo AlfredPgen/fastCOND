@@ -16,7 +16,7 @@
 #include "cojo.hpp"
 
 #define TOOL_NAME "fastCOND"
-#define TOOL_VERSION "0.1.0"
+#define TOOL_VERSION "0.2.0"
 #define TOOL_TITLE "conditional and joint analysis of GWAS summary statistics with an LD matrix"
 
 static const char* HELP =
@@ -47,11 +47,13 @@ static const char* HELP =
     "                    the joint-model effect of the SNP beside the selected ones with its exact SE (--cojo-exact keeps\n"
     "                    these with --gcta-compatible)\n"
     "  --cojo-residual-ve  the residual variance after the selected SNPs, not the phenotypic variance (matters where they\n"
-    "                    explain much, as at a strong pQTL)\n"
+    "                    explain much, as at a strong pQTL; for an LD matrix of the GWAS's own people)\n"
+    "  --n-from-column   each SNP's N from the N column, not from its SE: for score-test SEs (effgwas, REGENIE, BOLT), with\n"
+    "                    which the SE gives N (1 - R2) for a SNP that explains R2 of the variance\n"
     "  --algo fast|gcta  fast (default), or the matrices rebuilt and inverted at every step (for timing); the same results\n"
     "\n"
     "  more per signal (with --cojo-slct or --cojo-joint; OUT.signals.tsv always: each signal's joint effect and the\n"
-    "  variance explained, alone and by all signals jointly):\n"
+    "  variance lost without it; the log: the variance all signals explain jointly):\n"
     "  --cojo-signal-cond  per signal, every SNP conditioned on the other signals (exact joint-model effects and SEs):\n"
     "                    OUT.signal1.tsv, ... (coloc and MR inputs)\n"
     "  --cojo-cs         per signal, posterior probabilities (Wakefield Bayes factors of those conditional effects) and a\n"
@@ -88,7 +90,7 @@ int main(int argc, char** argv) {
     if (argc < 2 || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) { fputs(HELP, stdout); return 0; }
     if (!strcmp(argv[1], "--version")) { puts(TOOL_NAME " " TOOL_VERSION); return 0; }
     static const std::set<string> FLAGS = {"--cojo-slct", "--cojo-stepwise", "--cojo-forward", "--cojo-backward", "--cojo-joint", "--gcta-compatible", "--ld-in-memory",
-                                           "--cojo-exact", "--cojo-residual-ve", "--cojo-signal-cond", "--cojo-cs", "--ld-check"};
+                                           "--cojo-exact", "--cojo-residual-ve", "--cojo-signal-cond", "--cojo-cs", "--ld-check", "--n-from-column"};
     std::map<string, string> kv;
     std::set<string> fl;
     for (int i = 1; i < argc; i++) {
@@ -136,6 +138,7 @@ int main(int argc, char** argv) {
     a.by_p = fl.count("--gcta-compatible") > 0;
     a.exact = !a.by_p || fl.count("--cojo-exact") > 0;
     a.residual_ve = fl.count("--cojo-residual-ve") > 0;
+    a.n_from_col = fl.count("--n-from-column") > 0;
     a.ld_ridge = num("--ld-ridge", 0);
     if (a.ld_ridge < 0) die("--ld-ridge must be 0 or more");
     a.signal_cond = fl.count("--cojo-signal-cond") > 0;

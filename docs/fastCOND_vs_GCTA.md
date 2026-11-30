@@ -1,7 +1,7 @@
 ---
 title: "fastCOND and GCTA-COJO"
 subtitle: "Where they differ, and where fastCOND is faster"
-date: "30 November 2026 (fastCOND 0.1.0, GCTA 1.94.1)"
+date: "30 November 2026 (fastCOND 0.2.0, GCTA 1.94.1)"
 ---
 
 # Summary
@@ -26,6 +26,9 @@ The phenotypic variance is the median over SNPs of
 $$V_p = \operatorname{median}_j \; 2f_j(1-f_j)\left(N_j s_j^2 + \frac{N_j b_j^2}{N_j - 1}\right).$$
 Each SNP's effective sample size, from its standard error, is
 $$N_j^{*} = \frac{V_p - 2f_j(1-f_j)\, b_j^2}{2f_j(1-f_j)\, s_j^2} + 1, \qquad D_j = 2f_j(1-f_j)\, N_j^{*}.$$
+This inverts the SE of an ordinary regression, whose residual variance excludes the SNP's own effect. A score test
+(REGENIE, BOLT-LMM, effgwas) uses the residual variance of the null model, and its SE gives
+$N_j^* \approx N_j(1 - R_j^2)$ for a SNP that explains $R_j^2$ of the variance (next section).
 
 For a selected set $S$, $B_N$ has $D_j$ on its diagonal and $r_{ij}\min(N_i^*, N_j^*)\sqrt{2f_i(1-f_i)\,2f_j(1-f_j)}$
 off it. The joint effects are $b_J = B_N^{-1} D_S b_S$ with variances $V_p \operatorname{diag}(B_N^{-1})$. A candidate
@@ -41,18 +44,20 @@ tab-separated files with effgwas's column names: `.joint.tsv`, `.cond.tsv`, `.jo
 
 # Where they differ
 
-| | GCTA 1.94.1 | fastCOND 0.1.0 |
+| | GCTA 1.94.1 | fastCOND 0.2.0 |
 |---|---|---|
 | LD | Computed from the reference genotypes (PLINK files), held in memory: for each added SNP, its covariance with every SNP within the window | Read from an LD matrix: fastLD's text matrix (plain, or gzip with one member per row) with its Z file, or BCOR; only the rows of selected SNPs |
 | Row order and alleles | SNP names; the effect allele checked against the `.bim` | The Z file gives the matrix's row order and the alleles that r refers to; both alleles must match, and the position when the summary statistics have it; a name twice in the Z file stops the run |
 | A SNP's variance in $B$ | The reference genotypes' sample variance | $2p(1-p)$ with $p$ from the LD sample's frequencies (or from the GWAS when not given), or the dosage variance itself when given (chromosome X, males coded 0/2) |
+| Effective N | From each SNP's SE, as for an ordinary regression. With score-test SEs it is $N(1 - R^2)$: a quarter of $N$ for a SNP that explains 75% of the variance, whose joint effect then has too large an SE and can be removed by backward elimination | The same by default; `--n-from-column` takes the N column, and with fastLD's frequencies $D_j$ is the SNP's sum of squares in the LD sample |
 | Frequency check | SNPs whose GWAS and reference frequencies differ by more than 0.2 are dropped | The same, with the LD sample's frequencies that `fastLD --write-freq` writes beside the matrix; monomorphic SNPs are dropped too |
 | A SNP without LD | Not applicable (LD computed from the genotypes) | NA rows in the matrix (fastLD: monomorphic or missing in the LD sample): never selected or conditioned on, its conditional result NA |
 | Next SNP | The smallest conditional p; where p underflows to 0 (a chi-square above about 1,400), the first such SNP in position order | The largest conditional $z^2$, the same choice except at underflow; `--gcta-compatible` gives GCTA's rule (and GCTA's conditional SE) |
 | Conditional SE | $\sqrt{V_p/D_j}$ since 2017, conservative by the factor $1 - R^2$ of the SNP's LD with the selected set | By default the joint-model effect and its exact SE, $\sqrt{V_p\,/\,(D_j - z_{N,j}^\top B_N^{-1} z_{N,j})}$; `--gcta-compatible` gives GCTA's |
 | Residual variance | $V_p$ (except with `--cojo-actual-geno`) | $V_p$ by default; `--cojo-residual-ve` the variance left after the selected SNPs |
 | LD panel other than the GWAS sample | No option | `--ld-ridge L` shrinks the off-diagonal LD by $1/(1+L)$ |
-| More per signal | None | Each signal's joint effect and the variance it explains (`.signals.tsv`), every SNP conditioned on the other signals (`--cojo-signal-cond`, for colocalisation and Mendelian randomisation), 95% credible sets (`--cojo-cs`), and a check of each SNP's z against the z its neighbours and the LD predict (`--ld-check`, as DENTIST) |
+| Removed SNPs | Not in `.cma.cojo` | In `.cond.tsv`, conditional on the final set; the log lists each step of the selection |
+| More per signal | None | Each signal's joint effect and the variance lost without it (`.signals.tsv`), every SNP conditioned on the other signals (`--cojo-signal-cond`, for colocalisation and Mendelian randomisation), 95% credible sets (`--cojo-cs`), and a check of each SNP's z against the z its neighbours and the LD predict (`--ld-check`, as DENTIST) |
 | Log | The analysis steps and the total time | Every stage's time and memory rise, the matching and quality-control counts, the joint model as a table |
 
 # Faults in GCTA 1.94.1 that fastCOND does not have
@@ -127,7 +132,8 @@ where GCTA's form took the tag of a second causal SNP ($r^2 = 0.99$).
 # Checks
 
 - Joint and conditional effects, SEs and p-values match an independent implementation of the formulas, to the six
-  printed digits.
+  printed digits, with and without `--cojo-residual-ve` and `--n-from-column`. So do the joint variance explained and
+  each signal's `R2_UNIQUE`.
 - The fast and GCTA forms of the matrix steps give byte-identical files under every option.
 - Text, gzipped text and BCOR select the same SNPs.
 - Conditioning on the selected SNPs, and the joint analysis of them, reproduce the selection's own files.

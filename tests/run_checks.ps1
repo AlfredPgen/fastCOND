@@ -48,10 +48,11 @@ Check '--cojo-joint of the selected SNPs equals the selection''s .joint.tsv' (Sa
 $r = & $py -P "$g\tests\check_formulas.py" "$td\r600k" "$o\slct_g"
 $mx = [double](($r[0] -split 'bJ ')[1] -split ',')[0]
 Check 'joint bJ equals numpy (--gcta-compatible)' ($mx -lt 1e-5) "($($r[0]))"
-foreach ($opt in @(@('exact'), @('resve'), @('exact','resve'))) {
+foreach ($opt in @(@('exact'), @('resve'), @('exact','resve'), @('exact','ncol'), @('exact','resve','ncol'))) {
     $fl = @()
     if (-not ($opt -contains 'exact')) { $fl += '--gcta-compatible' }   # the exact SE is the default
     if ($opt -contains 'resve') { $fl += '--cojo-residual-ve' }
+    if ($opt -contains 'ncol') { $fl += '--n-from-column' }
     $nm = 'opt_' + ($opt -join '_')
     Run $nm ($base + '--cojo-slct' + $fl)
     $r = & $py -P "$g\tests\check_options.py" "$td\r600k" "$o\$nm" @opt
@@ -86,8 +87,8 @@ for ($k = 1; $k -le $sig.Count; $k++) {
 Check 'each signal''s own row in its .signalK.tsv equals its joint effect and SE' $ok
 Check 'every credible set contains its selected SNP' (-not ($sig | Where-Object { $_[14] -ne '1' }))
 $r = & $py -P "$g\tests\check_signals.py" "$td\r600k" "$o\sig"
-$d1 = [double](($r[0] -split 'rel diff ')[1]); $d2 = [double](($r[1] -split 'SE ')[1])
-Check 'joint variance explained and the signal datasets equal numpy' ($d1 -lt 1e-5 -and $d2 -lt 1e-5) "($($r -join '; '))"
+$d1 = [double]((($r[0] -split 'rel diff ')[1] -split ';')[0]); $du = [double](($r[0] -split 'R2_UNIQUE max rel diff ')[1]); $d2 = [double](($r[1] -split 'SE ')[1])
+Check 'joint variance explained, R2_UNIQUE and the signal datasets equal numpy' ($d1 -lt 1e-5 -and $du -lt 1e-5 -and $d2 -lt 1e-5) "($($r -join '; '))"
 Check 'LD check flags nothing on clean data' ((Get-Content "$o\sig.log" | Select-String 'inconsistent with the LD').Line.Trim().EndsWith(' 0'))
 $ma = Get-Content "$td\r600k.ma"; $flip = $null
 for ($i = 1; $i -lt $ma.Count; $i++) { $w = $ma[$i] -split ' '; $zz = [double]$w[4] / [double]$w[5]; if ([Math]::Abs($zz) -gt 9 -and [Math]::Abs($zz) -lt 14) { $flip = $w[0]; $w[4] = (-[double]$w[4]).ToString('G6'); $ma[$i] = $w -join ' '; break } }
