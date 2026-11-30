@@ -20,7 +20,8 @@ A comparison with GCTA, with the formulas, is in [docs/fastCOND_vs_GCTA.pdf](doc
 
 ## Build
 
-`fastCOND_linux_x86_64` is a ready-made binary for x86-64 Linux (glibc 2.17 or later). To build:
+The [releases](https://github.com/AlfredPgen/fastCOND/releases) carry `fastCOND_linux_x86_64`, a static binary for
+x86-64 Linux built and checked by the repository's workflow (`chmod +x` it). To build:
 
     make                      # Linux: g++ with C++17 and OpenMP
     make CC=gcc CXX=g++       # Windows: from the bash of Rtools 4.4

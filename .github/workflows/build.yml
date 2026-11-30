@@ -1,0 +1,45 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          # up to three attempts, as a package mirror can be in mid-update
+          ok=0
+          for i in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ make python3-numpy; then ok=1; break; fi
+            echo "apt failed (attempt $i); retrying in 30 s"; sleep 30
+          done
+          [ "$ok" = 1 ]
+      - name: Build static binary
+        run: |
+          make STATIC=-static ARCH="-march=x86-64-v2 -mtune=generic"
+          cp fastCOND fastCOND_linux_x86_64
+          sha256sum fastCOND_linux_x86_64 > fastCOND_linux_x86_64.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastCOND_linux_x86_64
+          path: |
+            fastCOND_linux_x86_64
+            fastCOND_linux_x86_64.sha256
+      - name: Check against numpy (a simulated region)
+        run: python3 tests/ci_check.py ./fastCOND_linux_x86_64 ci_work
+      - name: Release (tags v*, after the check has passed)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" fastCOND_linux_x86_64 fastCOND_linux_x86_64.sha256 \
+            --title "fastCOND ${GITHUB_REF_NAME#v}" --notes-file .github/release_notes.md
