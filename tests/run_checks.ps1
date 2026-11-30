@@ -84,10 +84,12 @@ for ($k = 1; $k -le $sig.Count; $k++) {
     if ($row[7] -ne $jma[$snp][11] -or $row[8] -ne $jma[$snp][12]) { $ok = $false }   # BETA SE against BETA_J SE_J
 }
 Check 'each signal''s own row in its .signalK.tsv equals its joint effect and SE' $ok
-Check 'every credible set contains its selected SNP' (-not ($sig | Where-Object { $_[14] -ne '1' }))
+$cin = [Array]::IndexOf(((Get-Content "$o\sig.signals.tsv" -TotalCount 1) -split "`t"), 'SNP_IN_CS')
+Check 'every credible set contains its selected SNP' ($cin -ge 0 -and -not ($sig | Where-Object { $_[$cin] -ne '1' }))
 $r = & $py -P "$g\tests\check_signals.py" "$td\r600k" "$o\sig"
-$d1 = [double]((($r[0] -split 'rel diff ')[1] -split ';')[0]); $du = [double](($r[0] -split 'R2_UNIQUE max rel diff ')[1]); $d2 = [double](($r[1] -split 'SE ')[1])
-Check 'joint variance explained, R2_UNIQUE and the signal datasets equal numpy' ($d1 -lt 1e-5 -and $du -lt 1e-5 -and $d2 -lt 1e-5) "($($r -join '; '))"
+$d1 = [double]((($r[0] -split 'rel diff ')[1] -split ';')[0]); $du = [double]((($r[0] -split 'R2_UNIQUE max rel diff ')[1] -split ';')[0])
+$dm = [double](($r[0] -split 'R2_MARGINAL max rel diff ')[1]); $d2 = [double](($r[1] -split 'SE ')[1]); $d3 = [double](($r[2] -split 'MAX_R2_CS ')[1])
+Check 'variance explained (joint, R2_MARGINAL, R2_UNIQUE), the signal datasets and the credible sets'' r2 equal numpy' ($d1 -lt 1e-5 -and $du -lt 1e-5 -and $dm -lt 1e-5 -and $d2 -lt 1e-5 -and $d3 -lt 1e-5) "($($r -join '; '))"
 Check 'LD check flags nothing on clean data' ((Get-Content "$o\sig.log" | Select-String 'inconsistent with the LD').Line.Trim().EndsWith(' 0'))
 $ma = Get-Content "$td\r600k.ma"; $flip = $null
 for ($i = 1; $i -lt $ma.Count; $i++) { $w = $ma[$i] -split ' '; $zz = [double]$w[4] / [double]$w[5]; if ([Math]::Abs($zz) -gt 9 -and [Math]::Abs($zz) -lt 14) { $flip = $w[0]; $w[4] = (-[double]$w[4]).ToString('G6'); $ma[$i] = $w -join ' '; break } }

@@ -98,7 +98,7 @@ if worst(out[0], "bJ ", "SE ") > 1e-5 or worst(out[1], "bC ", "max SE ") > 1e-5:
     bad.append("default (exact SE)")
 out = check("check_signals.py", reg, d)
 print("signals:", " | ".join(out))
-if worst(out[0], "rel diff ", "R2_UNIQUE max rel diff ") > 1e-5 or worst(out[1], "SE ") > 1e-5:
+if worst(out[0], "rel diff ", "R2_UNIQUE max rel diff ", "R2_MARGINAL max rel diff ") > 1e-5 or worst(out[1], "SE ") > 1e-5 or worst(out[2], "MAX_R2_CS ") > 1e-5:
     bad.append("signals")
 rv = run("resve", "--cojo-residual-ve")
 out = check("check_options.py", reg, rv, "exact", "resve")

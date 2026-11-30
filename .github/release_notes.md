@@ -4,6 +4,13 @@ from a matrix that fastLD or LDstore v2 writes).
 **Install:** download `fastCOND_linux_x86_64` and run `chmod +x fastCOND_linux_x86_64`. A static binary for x86-64
 Linux, with no dependencies.
 
+**New in 0.4.0**
+- `.signals.tsv`: `R2_MARGINAL`, the variance each signal SNP explains on its own; with `--cojo-cs`, `MAX_R2_CS`, the
+  largest r2 between a SNP of the signal's credible set and a SNP of another set, and `MAX_R2_CS_SIGNAL`, that set.
+- `.cs.tsv`: `PARTIAL_R2_WITH_SIGNAL`, each SNP's r2 with the signal SNP given the other signals, the LD that counts in
+  the signal's conditional dataset (a SNP in no plain LD with the signal SNP can carry its conditional association).
+- The log: a table of the credible sets (signal SNP, size, top SNP, largest r2 with another set).
+
 **New in 0.3.0**
 - Summary statistics from any GWAS program serve as they are: ordinary regression (PLINK, LDAK), score tests and mixed
   models (REGENIE, BOLT-LMM, SAIGE, fastGWA, effgwas). Each SNP enters the model with its N column and its dosage
@@ -22,8 +29,8 @@ Linux, with no dependencies.
 
 The binary was built by the repository's GitHub Actions workflow from the tagged source, and passed there a check
 against numpy on a simulated region: the joint and conditional effects and SEs in fastCOND's model, in GCTA's and with
-`--cojo-residual-ve`, the per-signal datasets, the variance explained and `R2_UNIQUE`; and the same selection and joint
-effects from ordinary-regression and score-test SEs of one noise-free GWAS. Its sha256 is in
+`--cojo-residual-ve`, the per-signal datasets, the variance explained, and the credible sets' r2; and the same
+selection and joint effects from ordinary-regression and score-test SEs of one noise-free GWAS. Its sha256 is in
 `fastCOND_linux_x86_64.sha256`.
 
 See the README for the options and outputs, and `docs/fastCOND_vs_GCTA.pdf` for the comparison with GCTA.

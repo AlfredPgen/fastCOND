@@ -772,25 +772,41 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
 
     // beyond GCTA: the variance the signals explain; per signal, every SNP conditioned on the other signals (exact
     // joint-model form: coloc and MR inputs) and, with --cojo-cs, posterior probabilities and a credible set
-    struct SignalStats { long long cs_total = 0, cs_have = 0; };
+    struct SignalStats {
+        long long cs_total = 0, cs_have = 0;
+        vector<int> sig;                         // the signal SNPs, and per signal its credible set:
+        vector<long long> size;                  //   its SNPs
+        vector<string> top;                      //   the SNP with the largest posterior probability
+        vector<double> top_pp;                   //   and that probability
+        vector<double> max_r2;                   //   the largest r^2 between one of its SNPs and one of another set (NaN: one set)
+        vector<int> max_with;                    //   that other set (-1: none)
+        vector<double> top_r2;                   //   the top SNP's R^2 with the other signal SNPs (NaN: one signal)
+    };
+    // the LD itself (the matrix's r, without --ld-ridge; 0 beyond the window), for the credible sets' r^2
+    auto r_raw = [&](int i, int j) { return i == j ? 1.0 : c.near(i, j) ? c.R(i)[(size_t)j] : 0.0; };
     auto signals_out = [&](const vector<int>& sig, bool show_joint_p) {
         SignalStats st;
         if (sig.empty()) return st;
         if (!c.have_B || c.cur != sig) { if (!c.init_B(sig)) return st; }
         Eigen::VectorXd bJ, sej, pJ, chiJ;
         double r2 = 0;
-        vector<double> ru;
+        vector<double> ru, rm(sig.size());
         {
             Tic t(ST_JOINT);
             c.joint(bJ, sej, pJ, chiJ);
             r2 = c.joint_r2(sig, bJ);
             ru = c.unique_r2(sig, bJ);
+            // the variance each signal SNP explains on its own, h b^2 / Vp (its marginal effect: with what its LD with the
+            // other signals carries)
+            for (size_t k = 0; k < sig.size(); k++) rm[k] = c.msx[(size_t)sig[k]] * c.b[(size_t)sig[k]] * c.b[(size_t)sig[k]] / c.Vp;
         }
         const bool per = a.signal_cond || a.cs;
         vector<long long> cs_size(sig.size(), 0);
         vector<string> cs_top(sig.size(), "NA"), cs_top_pp(sig.size(), "NA");
         vector<int> in_cs(sig.size(), -1);
-        string cso = "SIGNAL\tSIGNAL_SNP\tSNP\tBP\tPP\tCUM_PP\tR2_WITH_SIGNAL\n";
+        vector<double> cs_top_ppv(sig.size(), NAN), cs_top_r2(sig.size(), NAN);
+        vector<vector<int>> cs_mem(sig.size());
+        string cso = "SIGNAL\tSIGNAL_SNP\tSNP\tBP\tPP\tCUM_PP\tR2_WITH_SIGNAL\tPARTIAL_R2_WITH_SIGNAL\n";
         if (per) {
             Tic t(ST_SIGNALS);
             for (size_t k = 0; k < sig.size(); k++) {
@@ -813,30 +829,79 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
                     double tot = 0;
                     for (size_t j = 0; j < m; j++) if (std::isfinite(la[j])) { const double e = std::exp(la[j] - mx); pp.push_back({e, j}); tot += e; }
                     std::sort(pp.begin(), pp.end(), [](const std::pair<double, size_t>& x, const std::pair<double, size_t>& y) { return x.first > y.first; });
+                    // each SNP's LD with the signal SNP: r^2, and the partial r^2 given the other signals, which is the LD that
+                    // counts in this signal's dataset (conditioned on them): a SNP in no LD with the signal SNP can carry the
+                    // same conditional association through the haplotypes of the other signals, and a close proxy less of it
+                    const long long q = (long long)given.size();
+                    MatrixXd Rg(q, q);
+                    VectorXd rgk(q);
+                    for (long long x = 0; x < q; x++) {
+                        rgk(x) = r_raw(given[(size_t)x], sig[k]);
+                        for (long long y = 0; y < q; y++) Rg(x, y) = r_raw(given[(size_t)x], given[(size_t)y]);
+                    }
+                    Eigen::LDLT<MatrixXd> lg;
+                    if (q > 0) lg.compute(Rg);
+                    const double tk = q > 0 ? rgk.dot(lg.solve(rgk)) : 0.0;
+                    auto partial_r2 = [&](int j) {
+                        const double rjk = r_raw(sig[k], j);
+                        if (q == 0) return rjk * rjk;
+                        VectorXd rjg(q);
+                        for (long long x = 0; x < q; x++) rjg(x) = r_raw(given[(size_t)x], j);
+                        const VectorXd w = lg.solve(rjg);
+                        const double dj = 1 - rjg.dot(w), dk = 1 - tk;
+                        if (!(dj > 1e-10) || !(dk > 1e-10)) return (double)NAN;
+                        const double pr = (rjk - rgk.dot(w)) / std::sqrt(dj * dk);
+                        return pr * pr;
+                    };
                     double cum = 0;
                     for (auto& e : pp) {
                         const double pr = e.first / tot;
+                        const int j = (int)e.second;
                         cum += pr;
                         cs_size[k]++;
-                        if ((int)e.second == sig[k]) in_cs[k] = 1;
+                        cs_mem[k].push_back(j);
+                        if (j == sig[k]) in_cs[k] = 1;
+                        const double r1 = r_raw(sig[k], j), p2 = partial_r2(j);
                         cso += std::to_string(k + 1) + "\t" + s.id[(size_t)sig[k]] + "\t" + s.id[e.second] + "\t" + std::to_string(s.bp[e.second]) + "\t" + gcta_num(pr) + "\t" +
-                               gcta_num(cum) + "\t" + gcta_num(std::pow(c.rr(sig[k], (int)e.second), 2)) + "\n";
+                               gcta_num(cum) + "\t" + gcta_num(r1 * r1) + "\t" + (std::isfinite(p2) ? gcta_num(p2) : string("NA")) + "\n";
                         if (cum >= a.cs_coverage) break;
                     }
                     if (in_cs[k] < 0) in_cs[k] = 0;
-                    if (!pp.empty()) { cs_top[k] = s.id[pp[0].second]; cs_top_pp[k] = gcta_num(pp[0].first / tot); }
+                    if (!pp.empty()) { cs_top[k] = s.id[pp[0].second]; cs_top_pp[k] = gcta_num(pp[0].first / tot); cs_top_ppv[k] = pp[0].first / tot; }
+                    if (!pp.empty() && q > 0) {   // the top SNP's R^2 with the other signal SNPs: above --cojo-collinear it cannot join them
+                        VectorXd rtg(q);
+                        for (long long x = 0; x < q; x++) rtg(x) = r_raw(given[(size_t)x], (int)pp[0].second);
+                        cs_top_r2[k] = rtg.dot(lg.solve(rtg));
+                    }
                 }
             }
             if (a.signal_cond)
                 add_output("Per-signal datasets", a.out + ".signal1.tsv" + (sig.size() > 1 ? " to .signal" + std::to_string(sig.size()) + ".tsv" : string()));
         }
-        string o = "SIGNAL\tSNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tBETA_J\tSE_J\tP_J\tR2_UNIQUE" + string(a.cs ? "\tCS_SIZE\tCS_TOP_SNP\tCS_TOP_PP\tSNP_IN_CS" : "") + "\n";
+        // per credible set, the largest r^2 between one of its SNPs and one of another set, and which set
+        vector<double> max_r2(sig.size(), NAN);
+        vector<int> max_with(sig.size(), -1);
+        if (a.cs && sig.size() > 1) {
+            Tic t(ST_SIGNALS);
+            for (size_t k = 0; k < sig.size(); k++)
+                for (size_t l = 0; l < sig.size(); l++) {
+                    if (l == k || cs_mem[k].empty() || cs_mem[l].empty()) continue;
+                    double mx2 = 0;
+                    for (int i : cs_mem[k])
+                        for (int j : cs_mem[l]) { const double r = r_raw(i, j); mx2 = std::max(mx2, r * r); }
+                    if (!(max_r2[k] >= mx2)) { max_r2[k] = mx2; max_with[k] = (int)l; }
+                }
+        }
+        string o = "SIGNAL\tSNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tBETA_J\tSE_J\tP_J\tR2_MARGINAL\tR2_UNIQUE" +
+                   string(a.cs ? "\tCS_SIZE\tCS_TOP_SNP\tCS_TOP_PP\tSNP_IN_CS\tMAX_R2_CS\tMAX_R2_CS_SIGNAL" : "") + "\n";
         for (size_t k = 0; k < sig.size(); k++) {
             const int j = sig[k];
             o += std::to_string(k + 1) + "\t" + s.id[(size_t)j] + "\t" + s.chr[(size_t)j] + "\t" + std::to_string(s.bp[(size_t)j]) + "\t" + s.refA[(size_t)j] + "\t" +
                  s.other[(size_t)j] + "\t" + gcta_num(s.freq[(size_t)j]) + "\t" + gcta_num(bJ((long long)k)) + "\t" + gcta_num(sej((long long)k)) + "\t" +
-                 gcta_num(pJ((long long)k)) + "\t" + (std::isfinite(ru[k]) ? gcta_num(ru[k]) : string("NA"));
-            if (a.cs) o += "\t" + std::to_string(cs_size[k]) + "\t" + cs_top[k] + "\t" + cs_top_pp[k] + "\t" + std::to_string(in_cs[k]);
+                 gcta_num(pJ((long long)k)) + "\t" + gcta_num(rm[k]) + "\t" + (std::isfinite(ru[k]) ? gcta_num(ru[k]) : string("NA"));
+            if (a.cs)
+                o += "\t" + std::to_string(cs_size[k]) + "\t" + cs_top[k] + "\t" + cs_top_pp[k] + "\t" + std::to_string(in_cs[k]) + "\t" +
+                     (std::isfinite(max_r2[k]) ? gcta_num(max_r2[k]) : string("NA")) + "\t" + (max_with[k] >= 0 ? std::to_string(max_with[k] + 1) : string("NA"));
             o += "\n";
         }
         write_out(a.out + ".signals.tsv", o, "Signals");
@@ -848,17 +913,17 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         for (int j : sig) { wid = std::max(wid, (int)s.id[(size_t)j].size()); wea = std::max(wea, (int)s.refA[(size_t)j].size()); }
         char b[1024];
         // the marginal statistics beside the joint ones
-        snprintf(b, sizeof b, "  %-4s%-*s  %-*s  %-9s%-10s%-10s%-10s%-10s%-10s%-10s%-10s%s", "#", wid, "SNP", wea, "EA", "EA_FREQ", "BETA", "SE", "P",
-                 "BETA_J", "SE_J", "P_J", "R2_UNIQUE", a.cs ? "CS_SIZE" : "");
+        snprintf(b, sizeof b, "  %-4s%-*s  %-*s  %-9s%-10s%-10s%-10s%-10s%-10s%-10s%-13s%s", "#", wid, "SNP", wea, "EA", "EA_FREQ", "BETA", "SE", "P",
+                 "BETA_J", "SE_J", "P_J", "R2_MARGINAL", "R2_UNIQUE");
         log_line(b);
         const size_t show = std::min<size_t>(sig.size(), 30);
         for (size_t k = 0; k < show; k++) {
             const int j = sig[k];
             const long long i = (long long)k;
-            snprintf(b, sizeof b, "  %-4d%-*s  %-*s  %-9s%-10s%-10s%-10s%-10s%-10s%-10s%-10s%s", (int)k + 1, wid, s.id[(size_t)j].c_str(), wea,
+            snprintf(b, sizeof b, "  %-4d%-*s  %-*s  %-9s%-10s%-10s%-10s%-10s%-10s%-10s%-13s%s", (int)k + 1, wid, s.id[(size_t)j].c_str(), wea,
                      s.refA[(size_t)j].c_str(), fmt_g(s.freq[(size_t)j], 3).c_str(), fmt_g(c.b[(size_t)j], 4).c_str(), fmt_g(c.se[(size_t)j], 3).c_str(),
                      fmt_g(c.p[(size_t)j], 3).c_str(), fmt_g(bJ(i), 4).c_str(), fmt_g(sej(i), 3).c_str(), fmt_g(pJ(i), 3).c_str(),
-                     std::isfinite(ru[k]) ? fmt_g(ru[k], 3).c_str() : "NA", a.cs ? std::to_string(cs_size[k]).c_str() : "");
+                     fmt_g(rm[k], 3).c_str(), std::isfinite(ru[k]) ? fmt_g(ru[k], 3).c_str() : "NA");
             log_line(b);
         }
         if (sig.size() > show) log_line("  ... " + fmt_int((long long)(sig.size() - show)) + " more in " + a.out + ".signals.tsv");
@@ -869,6 +934,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
             log_row("Joint p below the p cut-off", fmt_int(n) + " of " + fmt_int((long long)sig.size()));
         }
         for (size_t k = 0; k < sig.size(); k++) { st.cs_total += cs_size[k]; st.cs_have += in_cs[k] == 1; }
+        st.sig = sig; st.size = cs_size; st.top = cs_top; st.top_pp = cs_top_ppv; st.max_r2 = max_r2; st.max_with = max_with; st.top_r2 = cs_top_r2;
         return st;
     };
 
@@ -987,6 +1053,32 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
             log_row("Prior SD of an effect", fmt_g(a.cs_prior_sd, 3) + " phenotype SD");
             log_row("SNPs in the sets", fmt_int(st.cs_total));
             log_row("Signal SNP in its own set", fmt_int(st.cs_have) + " of " + fmt_int((long long)slct.size()));
+            // per set: its signal SNP, size, top SNP, and the largest r^2 with another set (at most 30 rows)
+            int w1 = 10, w2 = 7;
+            for (size_t k = 0; k < st.sig.size(); k++) {
+                w1 = std::max(w1, (int)s.id[(size_t)st.sig[k]].size());
+                w2 = std::max(w2, (int)st.top[k].size());
+            }
+            char lb[1024];
+            log_line("");
+            snprintf(lb, sizeof lb, "  %-5s%-*s  %-6s%-*s  %-8s%s", "Set", w1, "Signal SNP", "SNPs", w2, "Top SNP", "Top PP", "Largest r2 with another set");
+            log_line(lb);
+            const size_t show = std::min<size_t>(st.sig.size(), 30);
+            for (size_t k = 0; k < show; k++) {
+                const string mr = std::isfinite(st.max_r2[k]) ? fmt_g(st.max_r2[k], 3) + " (set " + std::to_string(st.max_with[k] + 1) + ")" : "NA (one set)";
+                snprintf(lb, sizeof lb, "  %-5d%-*s  %-6lld%-*s  %-8s%s", (int)k + 1, w1, s.id[(size_t)st.sig[k]].c_str(), st.size[k], w2, st.top[k].c_str(),
+                         std::isfinite(st.top_pp[k]) ? fmt_g(st.top_pp[k], 3).c_str() : "NA", mr.c_str());
+                log_line(lb);
+            }
+            if (st.sig.size() > show) log_line("  ... " + fmt_int((long long)(st.sig.size() - show)) + " more in " + a.out + ".signals.tsv");
+            // a set whose top SNP is not its signal SNP and could not join the other signals in the joint model
+            bool first = true;
+            for (size_t k = 0; k < st.sig.size(); k++) {
+                if (st.top[k] == s.id[(size_t)st.sig[k]] || !(st.top_r2[k] > a.collinear)) continue;
+                if (first) { log_line(""); first = false; }
+                log_line("  Set " + std::to_string(k + 1) + ": its top SNP has R2 " + fmt_g(st.top_r2[k], 3) + " with the other signal SNPs, above the");
+                log_line("  collinearity cut-off (" + fmt_g(a.collinear, 3) + "), so it cannot replace " + s.id[(size_t)st.sig[k]] + " in the joint model");
+            }
         }
     } else {
         // conditional on the given SNPs (GCTA's --cojo-cond)

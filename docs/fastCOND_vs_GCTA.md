@@ -1,7 +1,7 @@
 ---
 title: "fastCOND and GCTA-COJO"
 subtitle: "Where they differ, and where fastCOND is faster"
-date: "30 November 2026 (fastCOND 0.3.0, GCTA 1.94.1)"
+date: "30 November 2026 (fastCOND 0.4.0, GCTA 1.94.1)"
 ---
 
 # Summary
@@ -49,7 +49,7 @@ tab-separated files with effgwas's column names: `.joint.tsv`, `.cond.tsv`, `.jo
 
 # Where they differ
 
-| | GCTA 1.94.1 | fastCOND 0.3.0 |
+| | GCTA 1.94.1 | fastCOND 0.4.0 |
 |---|---|---|
 | LD | Computed from the reference genotypes (PLINK files), held in memory: for each added SNP, its covariance with every SNP within the window | Read from an LD matrix: fastLD's text matrix (plain, or gzip with one member per row) with its Z file, or BCOR; only the rows of selected SNPs |
 | Row order and alleles | SNP names; the effect allele checked against the `.bim` | The Z file gives the matrix's row order and the alleles that r refers to; both alleles must match, and the position when the summary statistics have it; a name twice in the Z file stops the run |
@@ -62,7 +62,7 @@ tab-separated files with effgwas's column names: `.joint.tsv`, `.cond.tsv`, `.jo
 | Residual variance | $V_p$ (except with `--cojo-actual-geno`) | $V_p$ by default; `--cojo-residual-ve` the variance left after the selected SNPs |
 | LD panel other than the GWAS sample | No option | `--ld-ridge L` shrinks the off-diagonal LD by $1/(1+L)$ |
 | Removed SNPs | Not in `.cma.cojo` | In `.cond.tsv`, conditional on the final set; the log lists each step of the selection |
-| More per signal | None | Each signal's joint effect and the variance lost without it (`.signals.tsv`), every SNP conditioned on the other signals (`--cojo-signal-cond`, for colocalisation and Mendelian randomisation), 95% credible sets (`--cojo-cs`), and a check of each SNP's z against the z its neighbours and the LD predict (`--ld-check`, as DENTIST) |
+| More per signal | None | Each signal's joint effect and the variance it explains on its own and beyond the other signals (`.signals.tsv`); every SNP conditioned on the other signals (`--cojo-signal-cond`, for colocalisation and Mendelian randomisation); 95% credible sets, with each SNP's $r^2$ and partial $r^2$ (given the other signals) with the signal SNP and the largest $r^2$ between sets (`--cojo-cs`); and a check of each SNP's z against the z its neighbours and the LD predict (`--ld-check`, as DENTIST) |
 | Log | The analysis steps and the total time | Every stage's time and memory rise, the matching and quality-control counts, the joint model as a table |
 
 # Faults in GCTA 1.94.1 that fastCOND does not have
@@ -148,4 +148,4 @@ where GCTA's form took the tag of a second causal SNP ($r^2 = 0.99$).
 - The LD check flags exactly one SNP whose allele was flipped, and nothing on clean data.
 
 Reference: Yang J, Ferreira T, Morris AP, et al. Conditional and joint multiple-SNP analysis of GWAS summary
-statistics identifies additional variants influencing complex traits. *Nat Genet* 2012;44:369–375.
+statistics identifies additional variants influencing complex traits. *Nat Genet* 2012;44:369â€“375.

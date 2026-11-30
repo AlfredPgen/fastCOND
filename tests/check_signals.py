@@ -39,7 +39,10 @@ def r2_of(o):
     return cy @ np.linalg.solve(C[np.ix_(o, o)], cy) / Vp
 uq = np.array([r2 - r2_of([x for x in range(len(sig)) if x != k]) for k in range(len(sig))])
 gu = np.array([float(r[L[0].index("R2_UNIQUE")]) for r in L[1:]])
-print(f"joint R2: numpy {r2:.6g}, fastCOND {got:.6g}, rel diff {abs(got / r2 - 1):.1e}; R2_UNIQUE max rel diff {np.max(np.abs(gu / uq - 1)):.1e}")
+gm = np.array([float(r[L[0].index("R2_MARGINAL")]) for r in L[1:]])
+mg = h[sig] * b[sig] ** 2 / Vp                  # each signal SNP alone
+print(f"joint R2: numpy {r2:.6g}, fastCOND {got:.6g}, rel diff {abs(got / r2 - 1):.1e}; R2_UNIQUE max rel diff {np.max(np.abs(gu / uq - 1)):.1e}; "
+      f"R2_MARGINAL max rel diff {np.max(np.abs(gm / mg - 1)):.1e}")
 worst = 0.0
 for k, s in enumerate(sig):
     given = [x for x in sig if x != s]
@@ -55,3 +58,25 @@ for k, s in enumerate(sig):
         den = D[j] - (zn @ BNi @ zn if given else 0)
         worst = max(worst, abs(float(r[7]) / (nu / den) - 1) if abs(nu / den) > 1e-6 else 0, abs(float(r[8]) / np.sqrt(Vp / den) - 1))
 print(f"signal datasets: max rel diff of BETA and SE {worst:.1e}")
+# the credible sets: each SNP's r^2 and partial r^2 (given the other signals) with its signal SNP, and each set's
+# largest r^2 with another set
+cs = [l.split("\t") for l in open(run + ".cs.tsv").read().splitlines()]
+hc = {c: i for i, c in enumerate(cs[0])}
+mem, dcs = {}, 0.0
+for r in cs[1:]:
+    k, j = int(r[hc["SIGNAL"]]) - 1, idx[r[hc["SNP"]]]
+    sk = sig[k]
+    mem.setdefault(k, []).append(j)
+    G = [x for x in sig if x != sk]
+    p2 = Rs[j, sk] ** 2
+    if G:
+        RG = Rs[np.ix_(G, G)]
+        rj, rk = Rs[j, G], Rs[sk, G]
+        p2 = (Rs[j, sk] - rj @ np.linalg.solve(RG, rk)) ** 2 / ((1 - rj @ np.linalg.solve(RG, rj)) * (1 - rk @ np.linalg.solve(RG, rk)))
+    dcs = max(dcs, abs(float(r[hc["R2_WITH_SIGNAL"]]) - Rs[j, sk] ** 2), abs(float(r[hc["PARTIAL_R2_WITH_SIGNAL"]]) - p2))
+for k in range(len(sig)):
+    others = [l for l in mem if l != k]
+    if k in mem and others:
+        mx = max(Rs[i, j] ** 2 for l in others for i in mem[k] for j in mem[l])
+        dcs = max(dcs, abs(float(L[1 + k][L[0].index("MAX_R2_CS")]) - mx))
+print(f"credible sets: max abs diff of R2_WITH_SIGNAL, PARTIAL_R2_WITH_SIGNAL and MAX_R2_CS {dcs:.1e}")

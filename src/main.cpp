@@ -16,7 +16,7 @@
 #include "cojo.hpp"
 
 #define TOOL_NAME "fastCOND"
-#define TOOL_VERSION "0.3.0"
+#define TOOL_VERSION "0.4.0"
 #define TOOL_TITLE "conditional and joint analysis of GWAS summary statistics with an LD matrix"
 
 static const char* HELP =
@@ -59,7 +59,9 @@ static const char* HELP =
     "  --cojo-signal-cond  per signal, every SNP conditioned on the other signals (exact joint-model effects and SEs):\n"
     "                    OUT.signal1.tsv, ... (coloc and MR inputs)\n"
     "  --cojo-cs         per signal, posterior probabilities (Wakefield Bayes factors of those conditional effects) and a\n"
-    "                    credible set: OUT.cs.tsv; --cs-prior-sd 0.15 (phenotype SDs), --cs-coverage 0.95\n"
+    "                    credible set: OUT.cs.tsv, with each SNP's r2 and partial r2 (given the other signals) with the\n"
+    "                    signal SNP; in OUT.signals.tsv, the largest r2 with another set (MAX_R2_CS);\n"
+    "                    --cs-prior-sd 0.15 (phenotype SDs), --cs-coverage 0.95\n"
     "  --ld-check        each SNP's z against the z its neighbours and the LD predict (OUT.ldcheck.tsv): finds allele\n"
     "                    flips and a mismatched LD panel; reads the whole matrix; --ld-check-lambda 0.1\n"
     "  --threads N, --out PREFIX (also PREFIX.log)\n";
