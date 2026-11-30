@@ -109,6 +109,11 @@ MaFile read_ma(const string& path) {
             continue;
         }
         MaRow r{f[0], upper(f[1]), upper(f[2]), atof(f[3].c_str()), atof(f[4].c_str()), atof(f[5].c_str()), atof(f[6].c_str()), atof(f[7].c_str()), "", -1};
+        // values as numbers: "nan", "inf", or an SE written "0.0" are as missing as "NA"
+        if (!std::isfinite(r.b) || !std::isfinite(r.se) || !(r.se > 0) || !std::isfinite(r.p) || !std::isfinite(r.n)) {
+            m.skipped_na++;
+            continue;
+        }
         if (m.has_pos) { r.chr = f0[(size_t)cchr]; r.bp = atoll(f0[(size_t)cbp].c_str()); }
         if (m.has_info) {
             const string& v = f0[(size_t)cinfo];
@@ -196,24 +201,27 @@ long long read_ld_freq(const string& path, LdInfo& ld) {
     const vector<string> L = lines_of(read_all(path));
     if (L.empty()) die(path + ": empty");
     const vector<string> h = split_ws(L[0]);
-    int ci = -1, c1 = -1, c2 = -1, cf = -1, cv = -1;
+    int ci = -1, c1 = -1, c2 = -1, cf = -1, cv = -1, cn = -1;
     for (size_t k = 0; k < h.size(); k++) {
         if (h[k] == "rsid" || h[k] == "SNP") ci = (int)k;
         if (h[k] == "allele1") c1 = (int)k;
         if (h[k] == "allele2") c2 = (int)k;
         if (h[k] == "allele2_freq") cf = (int)k;
         if (h[k] == "allele2_var") cv = (int)k;   // optional: the dosage variance (X with males 0/2 is not 2p(1-p))
+        if (h[k] == "info") cn = (int)k;          // optional: the info score (fastLD 1.2.0)
     }
-    if (ci < 0 || c1 < 0 || c2 < 0 || cf < 0) die(path + ": needs the columns rsid allele1 allele2 allele2_freq (allele2_var optional)");
+    if (ci < 0 || c1 < 0 || c2 < 0 || cf < 0) die(path + ": needs the columns rsid allele1 allele2 allele2_freq (allele2_var, info optional)");
     std::unordered_map<string, size_t> at;
     for (size_t l = 0; l < ld.snps.size(); l++) at.emplace(ld.snps[l].id, l);
     ld.f2.assign(ld.snps.size(), std::nan(""));
     ld.var2.assign(ld.snps.size(), std::nan(""));
+    ld.info.assign(ld.snps.size(), std::nan(""));
+    ld.has_info = cn >= 0;
     long long n = 0;
     for (size_t i = 1; i < L.size(); i++) {
         const vector<string> f = split_ws(L[i]);
         if (f.empty()) continue;
-        if ((int)f.size() <= std::max({ci, c1, c2, cf, cv})) die(path + ": line " + std::to_string(i + 1) + " is short");
+        if ((int)f.size() <= std::max({ci, c1, c2, cf, cv, cn})) die(path + ": line " + std::to_string(i + 1) + " is short");
         auto it = at.find(f[ci]);
         if (it == at.end() || f[cf] == "NA" || f[cf] == "nan") continue;
         const LdSnp& q = ld.snps[it->second];
@@ -223,6 +231,7 @@ long long read_ld_freq(const string& path, LdInfo& ld) {
         else if (a1 == q.a2 && a2 == q.a1) ld.f2[it->second] = 1.0 - v;
         else continue;
         if (cv >= 0 && f[cv] != "NA" && f[cv] != "nan") ld.var2[it->second] = atof(f[cv].c_str());
+        if (cn >= 0 && f[cn] != "NA" && f[cn] != "nan") ld.info[it->second] = atof(f[cn].c_str());   // symmetric in the alleles
         n++;
     }
     ld.has_freq = true;
@@ -283,6 +292,7 @@ Snps match_snps(const MaFile& ma, const LdInfo& ld, const string& out, double di
         s.freq.push_back(r.freq); s.b.push_back(r.b); s.se.push_back(r.se); s.n_o.push_back(r.n); s.info.push_back(r.info);
         s.ref_freq.push_back(fref);
         s.ref_var.push_back(l < ld.var2.size() ? ld.var2[l] : std::nan(""));
+        s.info_ld.push_back(l < ld.info.size() ? ld.info[l] : std::nan(""));
     }
     mc.dup = (long long)(ma.rows.size() - at.size());
     for (auto& e : at) mc.absent += !in_ld.count(e.first);

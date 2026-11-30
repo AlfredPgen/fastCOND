@@ -4,6 +4,19 @@ from a matrix that fastLD or LDstore v2 writes).
 **Install:** download `fastCOND_linux_x86_64` and run `chmod +x fastCOND_linux_x86_64`. A static binary for x86-64
 Linux, with no dependencies.
 
+**New in 0.5.0**
+- `INFO_LD`, each SNP's info score in the LD sample (the `info` column that fastLD 1.2.0 `--write-freq` writes), in
+  every output: `.joint.tsv`, `.cond.tsv`, `.given.tsv`, `.signals.tsv` (also `CS_TOP_INFO_LD`), `.signalK.tsv` and
+  `.cs.tsv`; the log's joint-model and credible-set tables show it too.
+- Fixed (a review of 0.4.0): backward elimination beside a very rare selected SNP stopped the run (the reduced set was
+  checked again and its inverses left empty); candidates refused as collinear at entry were missing from `.cond.tsv`;
+  `--cojo-top-SNPs 1` selected two SNPs; BETA or SE written `nan` or `0.0` were not treated as missing; with
+  `--cojo-gc` three P columns lacked the `_GC` name; the LD check stopped after 200 removals, reported first-round
+  statistics, used each SNP's own SE (so ordinary-regression SEs gave false flags) and did not run when nothing was
+  selected; the credible-set note on collinearity ignored `--ld-ridge`.
+- The pivot-ratio check of GCTA (which refuses a rare SNP for its small variance alone) applies only with
+  `--gcta-compatible`; fastCOND's own rule is the collinearity check, which implies it on the correlation scale.
+
 **New in 0.4.0**
 - `.signals.tsv`: `R2_MARGINAL`, the variance each signal SNP explains on its own; with `--cojo-cs`, `MAX_R2_CS`, the
   largest r2 between a SNP of the signal's credible set and a SNP of another set, and `MAX_R2_CS_SIGNAL`, that set.
@@ -29,8 +42,9 @@ Linux, with no dependencies.
 
 The binary was built by the repository's GitHub Actions workflow from the tagged source, and passed there a check
 against numpy on a simulated region: the joint and conditional effects and SEs in fastCOND's model, in GCTA's and with
-`--cojo-residual-ve`, the per-signal datasets, the variance explained, and the credible sets' r2; and the same
-selection and joint effects from ordinary-regression and score-test SEs of one noise-free GWAS. Its sha256 is in
+`--cojo-residual-ve`, the per-signal datasets, the variance explained, and the credible sets' r2; the same selection
+and joint effects from ordinary-regression and score-test SEs of one noise-free GWAS; and `INFO_LD` in every output.
+Its sha256 is in
 `fastCOND_linux_x86_64.sha256`.
 
 See the README for the options and outputs, and `docs/fastCOND_vs_GCTA.pdf` for the comparison with GCTA.

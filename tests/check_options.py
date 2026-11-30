@@ -52,8 +52,14 @@ if resve:
     Ve = ((d - 1) * Vp - np.sum(D[S] * bJ * b[S])) / (d - k)
 seJ = np.sqrt(Ve * np.diag(BNi))
 gb = np.array([float(r[hj["BETA_J"]]) for r in jma]); gs = np.array([float(r[hj["SE_J"]]) for r in jma])
-print(f"joint ({len(S)} SNPs, Ve {Ve:.6g}): max rel diff bJ {np.max(np.abs(gb / bJ - 1)):.1e}, SE {np.max(np.abs(gs / seJ - 1)):.1e}")
-db, ds = [], []
+from math import erfc, sqrt
+def pdiff(got, z):   # relative difference of a printed p-value from the p of z (both underflowing to 0: none)
+    want = erfc(abs(z) / sqrt(2))
+    return 0.0 if want == 0 and float(got) == 0 else abs(float(got) / want - 1)
+gp = [r[hj["P_J"]] for r in jma]
+dpJ = max(pdiff(gp[k], bJ[k] / seJ[k]) for k in range(len(S)))
+print(f"joint ({len(S)} SNPs, Ve {Ve:.6g}): max rel diff bJ {np.max(np.abs(gb / bJ - 1)):.1e}, SE {np.max(np.abs(gs / seJ - 1)):.1e}, P {dpJ:.1e}")
+db, ds, dp = [0.0], [0.0], [0.0]
 hc, cma = table(run + ".cond.tsv")
 for r in cma:
     if r[hc["BETA_C"]] == "NA":
@@ -63,7 +69,10 @@ for r in cma:
     nu = D[j] * b[j] - zn @ bJ
     den = D[j] - zn @ BNi @ zn if exact else D[j]
     bc, sc = nu / den, np.sqrt(Ve / den)
-    if abs(bc) > 1e-9:
+    if abs(bc / sc) > 1:   # relative differences of near-zero effects say nothing
         db.append(abs(float(r[hc["BETA_C"]]) / bc - 1))
     ds.append(abs(float(r[hc["SE_C"]]) / sc - 1))
-print(f"conditional: median rel diff bC {np.median(db):.1e}, max SE {max(ds):.1e}")
+    dp.append(pdiff(r[hc["P_C"]], bc / sc))
+print(f"conditional: max rel diff bC (|z| > 1) {max(db):.1e}, SE {max(ds):.1e}, P {max(dp):.1e}")
+worst = max(np.max(np.abs(gb / bJ - 1)), np.max(np.abs(gs / seJ - 1)), dpJ, max(db), max(ds), max(dp))
+sys.exit(0 if worst < 1e-5 else 1)

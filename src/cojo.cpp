@@ -152,9 +152,13 @@ public:
         Ve = Vp;
     }
 
-    // B and B_N of the SNPs ix; GCTA's checks: LDLT of B with D >= 0 and sqrt(max D / min D) <= 30, and every SNP's
-    // R^2 with the others (1 - 1 / (B_ii (B^-1)_ii)) at most the collinearity cutoff
-    bool build(const vector<int>& ix, MatrixXd& B_, MatrixXd& BN_, MatrixXd& Bi_, MatrixXd& BNi_, VectorXd& DN_) {
+    // B and B_N of the SNPs ix, and with `check` the checks of a set the selection may enter: B positive definite and
+    // every SNP's R^2 with the others (1 - 1 / (B_ii (B^-1)_ii)) at most the collinearity cut-off. GCTA (--gcta-compatible)
+    // also wants sqrt(max D / min D) <= 30 for the LDLT pivots D of B on its variance scale, which refuses an unlinked rare
+    // SNP for its small variance alone; on the correlation scale that ratio is at most 1 / (1 - R^2) <= 100, implied by the
+    // R^2 check, so fastCOND's own rules leave it out. A subset of an accepted set (erase) is not checked again: its
+    // inverses are always computed, as GCTA's erase_B_and_Z does
+    bool build(const vector<int>& ix, MatrixXd& B_, MatrixXd& BN_, MatrixXd& Bi_, MatrixXd& BNi_, VectorXd& DN_, bool check = true) {
         const long long k = (long long)ix.size();
         B_.resize(k, k); BN_.resize(k, k); DN_.resize(k);
         vector<Eigen::Triplet<double, long long>> tb, tn;
@@ -178,10 +182,13 @@ public:
         Ns.setFromTriplets(tn.begin(), tn.end());
         Eigen::SimplicialLDLT<SpMat> lb(Bs);
         const VectorXd D = lb.vectorD();
-        if (D.minCoeff() < 0 || std::sqrt(D.maxCoeff() / D.minCoeff()) > 30) return false;
+        if (check) {
+            if (a.by_p ? (D.minCoeff() < 0 || std::sqrt(D.maxCoeff() / D.minCoeff()) > 30) : !(D.minCoeff() > 0)) return false;
+        }
         Bi_ = lb.solve(MatrixXd::Identity(k, k));
-        for (long long i = 0; i < k; i++)
-            if (1.0 - 1.0 / (B_(i, i) * Bi_(i, i)) > a.collinear) return false;
+        if (check)
+            for (long long i = 0; i < k; i++)
+                if (1.0 - 1.0 / (B_(i, i) * Bi_(i, i)) > a.collinear) return false;
         Eigen::SimplicialLDLT<SpMat> ln(Ns);
         BNi_ = ln.solve(MatrixXd::Identity(k, k));
         return true;
@@ -272,7 +279,7 @@ public:
         if (ix.empty()) { cur.clear(); have_B = have_Z = have_U = false; return; }
         MatrixXd B_, BN_, Bi_, BNi_;
         VectorXd D_;
-        build(ix, B_, BN_, Bi_, BNi_, D_);   // a subset of an accepted set
+        build(ix, B_, BN_, Bi_, BNi_, D_, false);   // a subset of an accepted set: inverses without the entry checks
         cur = ix; B = B_; BN = BN_; Bi = Bi_; BNi = BNi_; DNs = D_;
         if (a.gcta_algo) { if (have_Z) init_Z(); }
         else if (have_U) {
@@ -429,9 +436,10 @@ public:
                 return true;
             }
             alive[k] = 0;
-            if (!unusable[(size_t)rem[k]]) drop[k] = 1;   // collinear: dropped from the analysis, as GCTA; a SNP
-        }                                                  // without LD stays, its conditional result NA
-    }
+            if (!unusable[(size_t)rem[k]]) { drop[k] = 1; skipped.push_back(rem[k]); }   // collinear: no longer a candidate,
+        }                                                  // as GCTA, but reported in .cond.tsv given the final set; a SNP
+    }                                                      // without LD stays, its conditional result NA
+    vector<int> skipped;                 // candidates refused at entry (collinear), for .cond.tsv
     void stay(vector<int>& slct) {
         Tic t(ST_BACKWARD);
         if (!have_B || cur != slct) {
@@ -477,6 +485,7 @@ public:
         bool only_marginal = true;
         size_t prev = 0;
         while (!rem.empty()) {
+            if ((long long)slct.size() >= top) break;   // --cojo-top-SNPs: never more than N
             if (!slct.empty()) {
                 only_marginal = false;
                 if (!have_B || cur != slct) {
@@ -493,7 +502,6 @@ public:
                 if (slct.size() % 5 == 0 && slct.size() > prev && secs(t_sel) > 5)
                     log_line("  ... " + fmt_int((long long)slct.size()) + " selected, " + fmt_time(secs(t_sel)));
                 prev = std::max(prev, slct.size());
-                if ((long long)slct.size() >= top) break;
             }
         }
         if (only_marginal && alg == 0) stay(slct);
@@ -593,28 +601,36 @@ public:
         const long long n = (long long)m;
         MatrixXd S(n, n);
         vector<double> row;
+        // a SNP without LD (NA: monomorphic or missing in the LD sample) is left out: its row is mostly NA (as R() decides),
+        // which the selection may not have read
+        vector<char> bad(unusable.begin(), unusable.end());
         for (long long i = 0; i < n; i++) {
             ld.row((int)i, row);
+            size_t nn = 0;
+            for (long long j = 0; j < n; j++) if (j != i && !std::isfinite(row[(size_t)j])) nn++;
+            if (m > 2 && nn * 2 >= m - 1) bad[(size_t)i] = 1;
             for (long long j = 0; j < n; j++) {
                 const double v = row[(size_t)j];
-                S(i, j) = i == j ? 1.0 + a.ld_check_lambda : (near((int)i, (int)j) && std::isfinite(v) && !unusable[(size_t)i] && !unusable[(size_t)j] ? v * shrink : 0.0);
+                S(i, j) = i == j ? 1.0 + a.ld_check_lambda : (near((int)i, (int)j) && std::isfinite(v) ? v * shrink : 0.0);
             }
         }
+        for (long long i = 0; i < n; i++)
+            if (bad[(size_t)i]) { S.row(i).setZero(); S.col(i).setZero(); S(i, i) = 1.0 + a.ld_check_lambda; }
+        // each SNP's z under the model, b sqrt(D / Vp): the same for ordinary-regression and score-test SEs
         VectorXd z(n);
-        for (long long j = 0; j < n; j++) z(j) = unusable[(size_t)j] ? 0.0 : b[(size_t)j] / se[(size_t)j];
+        for (long long j = 0; j < n; j++) z(j) = bad[(size_t)j] ? 0.0 : b[(size_t)j] * std::sqrt(DN[(size_t)j] / Vp);
         Eigen::LLT<MatrixXd> llt(S);
         if (llt.info() != Eigen::Success) { warn("--ld-check: the LD matrix plus the ridge is not positive definite: raise --ld-check-lambda"); return; }
         MatrixXd Oi = llt.solve(MatrixXd::Identity(n, n));
         S.resize(0, 0);
-        // rounds, as DENTIST: the SNP with the largest T (P below 5e-8) is taken out and the rest tested again; a bad
-        // z also distorts its neighbours' predictions, which recover once it is out. Taking SNP x out of the model is
-        // a rank-1 update of the inverse: Oi <- Oi - Oi(:,x) Oi(x,:) / Oi(x,x)
-        vector<char> out_(m, 0);
-        for (size_t j = 0; j < m; j++) out_[j] = unusable[j];
+        // rounds, as DENTIST: the SNP with the largest T (P below 5e-8) is taken out and the rest tested again, until
+        // none is left below 5e-8; a bad z also distorts its neighbours' predictions, which recover once it is out.
+        // Taking SNP x out of the model is a rank-1 update of the inverse: Oi <- Oi - Oi(:,x) Oi(x,:) / Oi(x,x). Each
+        // SNP's statistics are those of the round it was removed in, or of the last round if it stays
+        vector<char> out_(bad);
         vector<int> round(m, 0);
         VectorXd T0(n), P0(n), Zp0(n);
-        const int max_rounds = 200;
-        for (int rd = 1; rd <= max_rounds; rd++) {
+        for (int rd = 1;; rd++) {
             VectorXd zz = z;
             for (long long j = 0; j < n; j++) if (out_[(size_t)j]) zz(j) = 0.0;
             const VectorXd Oz = Oi * zz;
@@ -623,7 +639,7 @@ public:
             for (long long j = 0; j < n; j++) {
                 if (out_[(size_t)j]) continue;
                 const double Tj = Oz(j) * Oz(j) / Oi(j, j);
-                if (rd == 1) { T0(j) = Tj; P0(j) = pchisq1(Tj); Zp0(j) = z(j) - Oz(j) / Oi(j, j); }
+                T0(j) = Tj; P0(j) = pchisq1(Tj); Zp0(j) = z(j) - Oz(j) / Oi(j, j);
                 if (Tj > bestT) { bestT = Tj; best = j; }
             }
             if (best < 0 || pchisq1(bestT) >= 5e-8) break;
@@ -641,23 +657,23 @@ public:
         long long checked = 0, top = -1;
         for (long long j = 0; j < n; j++) {
             o += s.id[(size_t)j] + "\t" + s.chr[(size_t)j] + "\t" + std::to_string(s.bp[(size_t)j]) + "\t";
-            if (unusable[(size_t)j]) { o += "NA\tNA\tNA\tNA\tNA\n"; continue; }
+            if (bad[(size_t)j]) { o += "NA\tNA\tNA\tNA\tNA\n"; continue; }
             o += gcta_num(z(j)) + "\t" + gcta_num(Zp0(j)) + "\t" + gcta_num(T0(j)) + "\t" + gcta_num(P0(j)) + "\t" + (round[(size_t)j] ? std::to_string(round[(size_t)j]) : string("0")) + "\n";
             checked++;
-            if (top < 0 || T0(j) > T0(top)) top = j;
+            if (!round[(size_t)j] && (top < 0 || T0(j) > T0(top))) top = j;   // the largest T among the SNPs kept
             if (round[(size_t)j]) removed.push_back({round[(size_t)j], j});
         }
         write_out(out + ".ldcheck.tsv", o, "LD check");
         std::sort(removed.begin(), removed.end());
         log_section("LD check (each SNP's z against the z that its neighbours and the LD predict)");
         log_row("Ridge", fmt_g(a.ld_check_lambda, 3));
-        log_row("Rule", "P below 5e-8, removed one SNP at a time");
+        log_row("Rule", "P below 5e-8, removed one SNP at a time until none is left");
+        log_row("z", "each SNP's z under the model, BETA sqrt(N h / Vp)");
         log_row("SNPs checked", fmt_int(checked));
         log_row("Inconsistent with the LD", fmt_int((long long)removed.size()));
-        if (removed.empty()) {
-            if (top >= 0) log_row("Largest T", fmt_g(T0(top), 4) + " (" + s.id[(size_t)top] + ": z " + fmt_g(z(top), 4) + ", predicted " + fmt_g(Zp0(top), 4) + ")");
-            return;
-        }
+        if (top >= 0) log_row(removed.empty() ? "Largest T" : "Largest T of the SNPs kept",
+                              fmt_g(T0(top), 4) + " (" + s.id[(size_t)top] + ": z " + fmt_g(z(top), 4) + ", predicted " + fmt_g(Zp0(top), 4) + ")");
+        if (removed.empty()) return;
         size_t w = 3;
         for (auto& e : removed) w = std::max(w, s.id[(size_t)e.second].size());
         char b[512];
@@ -699,6 +715,15 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
     }
     log_row("SNP variances", sv);
     {
+        // the info scores reported (INFO_LD): the LD sample's, from fastLD 1.2.0's frequency file
+        size_t n_inf = 0;
+        for (size_t j = 0; j < m; j++) n_inf += std::isfinite(s.info_ld[j]);
+        log_row("Info scores (INFO_LD)", n_inf == m ? "the LD sample's (--ld-freq)"
+                                         : n_inf > 0 ? "the LD sample's for " + fmt_int((long long)n_inf) + " SNPs (--ld-freq)"
+                                         : n_rf > 0  ? "none: the --ld-freq file has no info column (fastLD 1.2.0 writes it)"
+                                                     : "none: no --ld-freq (fastLD --write-freq writes the info scores)");
+    }
+    {
         vector<double> nd;
         for (size_t j = 0; j < m; j++) if (!c.unusable[j]) nd.push_back(c.Nd[j]);
         const string med = nd.empty() ? "" : ", median " + fmt_int((long long)std::llround(median_gcta(nd)));
@@ -713,14 +738,15 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
     if (a.gcta_algo) log_row("Algorithm", "matrices rebuilt and inverted at every step (--algo gcta)");
     const string gsuf = c.gc > 0 ? "_GC" : "";
     // the outputs: tab-separated, effgwas's column names and order (the user, 2026-11-30); N_EFF is each SNP's effective
-    // sample size from its SE, EA_FREQ_LD the effect allele's frequency in the LD sample
-    const string head = "SNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tN_EFF\tBETA\tSE\tP" + gsuf + "\tEA_FREQ_LD";
+    // sample size from its SE, EA_FREQ_LD the effect allele's frequency in the LD sample, INFO_LD its info score there
+    const string head = "SNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tN_EFF\tBETA\tSE\tP" + gsuf + "\tEA_FREQ_LD\tINFO_LD";
+    auto info_str = [&](int j) { const double v = s.info_ld[(size_t)j]; return std::isfinite(v) ? gcta_num(v) : string("NA"); };
     auto common_cols = [&](int j) {
         const size_t u = (size_t)j;
         const double fr = s.ref_freq[u];
         return s.id[u] + "\t" + s.chr[u] + "\t" + std::to_string(s.bp[u]) + "\t" + s.refA[u] + "\t" + s.other[u] + "\t" + gcta_num(s.freq[u]) + "\t" +
                gcta_num(c.Nd[u]) + "\t" + gcta_num(c.b[u]) + "\t" + gcta_num(c.se[u]) + "\t" + gcta_num(c.p[u]) + "\t" +
-               (std::isnan(fr) ? string("NA") : gcta_num(fr));
+               (std::isnan(fr) ? string("NA") : gcta_num(fr)) + "\t" + info_str(j);
     };
     auto write_jma = [&](const vector<int>& slct) {
         Tic t(ST_JOINT);
@@ -781,6 +807,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         vector<double> max_r2;                   //   the largest r^2 between one of its SNPs and one of another set (NaN: one set)
         vector<int> max_with;                    //   that other set (-1: none)
         vector<double> top_r2;                   //   the top SNP's R^2 with the other signal SNPs (NaN: one signal)
+        vector<string> top_info;                 //   the top SNP's info score in the LD sample ("NA" unknown)
     };
     // the LD itself (the matrix's r, without --ld-ridge; 0 beyond the window), for the credible sets' r^2
     auto r_raw = [&](int i, int j) { return i == j ? 1.0 : c.near(i, j) ? c.R(i)[(size_t)j] : 0.0; };
@@ -806,7 +833,8 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         vector<int> in_cs(sig.size(), -1);
         vector<double> cs_top_ppv(sig.size(), NAN), cs_top_r2(sig.size(), NAN);
         vector<vector<int>> cs_mem(sig.size());
-        string cso = "SIGNAL\tSIGNAL_SNP\tSNP\tBP\tPP\tCUM_PP\tR2_WITH_SIGNAL\tPARTIAL_R2_WITH_SIGNAL\n";
+        string cso = "SIGNAL\tSIGNAL_SNP\tSNP\tBP\tINFO_LD\tPP\tCUM_PP\tR2_WITH_SIGNAL\tPARTIAL_R2_WITH_SIGNAL\n";
+        vector<string> cs_top_info(sig.size(), "NA");
         if (per) {
             Tic t(ST_SIGNALS);
             for (size_t k = 0; k < sig.size(); k++) {
@@ -814,11 +842,14 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
                 for (size_t x = 0; x < sig.size(); x++) if (x != k) given.push_back(sig[x]);
                 double ve = 0;
                 const vector<CondOut> cc = c.cond_exact(given, ve);
-                string o = "SNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tN_EFF\tBETA\tSE\tZ\tP\n";
+                // with --cojo-gc, Z and P are both adjusted (Z / sqrt(lambda)), so that they agree
+                string o = "SNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tINFO_LD\tN_EFF\tBETA\tSE\tZ" + gsuf + "\tP" + gsuf + "\n";
+                const double zs = c.gc > 0 ? 1.0 / std::sqrt(c.gc) : 1.0;
                 for (size_t j = 0; j < m; j++) {
-                    o += s.id[j] + "\t" + s.chr[j] + "\t" + std::to_string(s.bp[j]) + "\t" + s.refA[j] + "\t" + s.other[j] + "\t" + gcta_num(s.freq[j]) + "\t" + gcta_num(c.Nd[j]) + "\t";
+                    o += s.id[j] + "\t" + s.chr[j] + "\t" + std::to_string(s.bp[j]) + "\t" + s.refA[j] + "\t" + s.other[j] + "\t" + gcta_num(s.freq[j]) + "\t" +
+                         info_str((int)j) + "\t" + gcta_num(c.Nd[j]) + "\t";
                     if (cc[j].p > 1.5) o += "NA\tNA\tNA\tNA\n";
-                    else o += gcta_num(cc[j].b) + "\t" + gcta_num(cc[j].se) + "\t" + gcta_num(cc[j].b / cc[j].se) + "\t" + gcta_num(cc[j].p) + "\n";
+                    else o += gcta_num(cc[j].b) + "\t" + gcta_num(cc[j].se) + "\t" + gcta_num(cc[j].b / cc[j].se * zs) + "\t" + gcta_num(cc[j].p) + "\n";
                 }
                 if (a.signal_cond) write_out(a.out + ".signal" + std::to_string(k + 1) + ".tsv", o, "");
                 if (a.cs) {
@@ -862,16 +893,25 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
                         cs_mem[k].push_back(j);
                         if (j == sig[k]) in_cs[k] = 1;
                         const double r1 = r_raw(sig[k], j), p2 = partial_r2(j);
-                        cso += std::to_string(k + 1) + "\t" + s.id[(size_t)sig[k]] + "\t" + s.id[e.second] + "\t" + std::to_string(s.bp[e.second]) + "\t" + gcta_num(pr) + "\t" +
-                               gcta_num(cum) + "\t" + gcta_num(r1 * r1) + "\t" + (std::isfinite(p2) ? gcta_num(p2) : string("NA")) + "\n";
+                        cso += std::to_string(k + 1) + "\t" + s.id[(size_t)sig[k]] + "\t" + s.id[e.second] + "\t" + std::to_string(s.bp[e.second]) + "\t" + info_str(j) + "\t" +
+                               gcta_num(pr) + "\t" + gcta_num(cum) + "\t" + gcta_num(r1 * r1) + "\t" + (std::isfinite(p2) ? gcta_num(p2) : string("NA")) + "\n";
                         if (cum >= a.cs_coverage) break;
                     }
                     if (in_cs[k] < 0) in_cs[k] = 0;
-                    if (!pp.empty()) { cs_top[k] = s.id[pp[0].second]; cs_top_pp[k] = gcta_num(pp[0].first / tot); cs_top_ppv[k] = pp[0].first / tot; }
-                    if (!pp.empty() && q > 0) {   // the top SNP's R^2 with the other signal SNPs: above --cojo-collinear it cannot join them
+                    if (!pp.empty()) {
+                        cs_top[k] = s.id[pp[0].second]; cs_top_pp[k] = gcta_num(pp[0].first / tot); cs_top_ppv[k] = pp[0].first / tot;
+                        cs_top_info[k] = info_str((int)pp[0].second);
+                    }
+                    if (!pp.empty() && q > 0) {
+                        // the top SNP's R^2 with the other signal SNPs, with the r the selection uses (rr: --ld-ridge
+                        // applied): above --cojo-collinear it cannot join them in the joint model
+                        MatrixXd Rs(q, q);
                         VectorXd rtg(q);
-                        for (long long x = 0; x < q; x++) rtg(x) = r_raw(given[(size_t)x], (int)pp[0].second);
-                        cs_top_r2[k] = rtg.dot(lg.solve(rtg));
+                        for (long long x = 0; x < q; x++) {
+                            rtg(x) = c.rr(given[(size_t)x], (int)pp[0].second);
+                            for (long long y = 0; y < q; y++) Rs(x, y) = c.rr(given[(size_t)x], given[(size_t)y]);
+                        }
+                        cs_top_r2[k] = rtg.dot(Rs.ldlt().solve(rtg));
                     }
                 }
             }
@@ -892,15 +932,15 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
                     if (!(max_r2[k] >= mx2)) { max_r2[k] = mx2; max_with[k] = (int)l; }
                 }
         }
-        string o = "SIGNAL\tSNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tBETA_J\tSE_J\tP_J\tR2_MARGINAL\tR2_UNIQUE" +
-                   string(a.cs ? "\tCS_SIZE\tCS_TOP_SNP\tCS_TOP_PP\tSNP_IN_CS\tMAX_R2_CS\tMAX_R2_CS_SIGNAL" : "") + "\n";
+        string o = "SIGNAL\tSNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tINFO_LD\tBETA_J\tSE_J\tP_J" + gsuf + "\tR2_MARGINAL\tR2_UNIQUE" +
+                   string(a.cs ? "\tCS_SIZE\tCS_TOP_SNP\tCS_TOP_PP\tCS_TOP_INFO_LD\tSNP_IN_CS\tMAX_R2_CS\tMAX_R2_CS_SIGNAL" : "") + "\n";
         for (size_t k = 0; k < sig.size(); k++) {
             const int j = sig[k];
             o += std::to_string(k + 1) + "\t" + s.id[(size_t)j] + "\t" + s.chr[(size_t)j] + "\t" + std::to_string(s.bp[(size_t)j]) + "\t" + s.refA[(size_t)j] + "\t" +
-                 s.other[(size_t)j] + "\t" + gcta_num(s.freq[(size_t)j]) + "\t" + gcta_num(bJ((long long)k)) + "\t" + gcta_num(sej((long long)k)) + "\t" +
+                 s.other[(size_t)j] + "\t" + gcta_num(s.freq[(size_t)j]) + "\t" + info_str(j) + "\t" + gcta_num(bJ((long long)k)) + "\t" + gcta_num(sej((long long)k)) + "\t" +
                  gcta_num(pJ((long long)k)) + "\t" + gcta_num(rm[k]) + "\t" + (std::isfinite(ru[k]) ? gcta_num(ru[k]) : string("NA"));
             if (a.cs)
-                o += "\t" + std::to_string(cs_size[k]) + "\t" + cs_top[k] + "\t" + cs_top_pp[k] + "\t" + std::to_string(in_cs[k]) + "\t" +
+                o += "\t" + std::to_string(cs_size[k]) + "\t" + cs_top[k] + "\t" + cs_top_pp[k] + "\t" + cs_top_info[k] + "\t" + std::to_string(in_cs[k]) + "\t" +
                      (std::isfinite(max_r2[k]) ? gcta_num(max_r2[k]) : string("NA")) + "\t" + (max_with[k] >= 0 ? std::to_string(max_with[k] + 1) : string("NA"));
             o += "\n";
         }
@@ -913,15 +953,17 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         for (int j : sig) { wid = std::max(wid, (int)s.id[(size_t)j].size()); wea = std::max(wea, (int)s.refA[(size_t)j].size()); }
         char b[1024];
         // the marginal statistics beside the joint ones
-        snprintf(b, sizeof b, "  %-4s%-*s  %-*s  %-9s%-10s%-10s%-10s%-10s%-10s%-10s%-13s%s", "#", wid, "SNP", wea, "EA", "EA_FREQ", "BETA", "SE", "P",
+        snprintf(b, sizeof b, "  %-4s%-*s  %-*s  %-9s%-8s%-10s%-10s%-10s%-10s%-10s%-10s%-13s%s", "#", wid, "SNP", wea, "EA", "EA_FREQ", "INFO", "BETA", "SE", "P",
                  "BETA_J", "SE_J", "P_J", "R2_MARGINAL", "R2_UNIQUE");
         log_line(b);
         const size_t show = std::min<size_t>(sig.size(), 30);
         for (size_t k = 0; k < show; k++) {
             const int j = sig[k];
             const long long i = (long long)k;
-            snprintf(b, sizeof b, "  %-4d%-*s  %-*s  %-9s%-10s%-10s%-10s%-10s%-10s%-10s%-13s%s", (int)k + 1, wid, s.id[(size_t)j].c_str(), wea,
-                     s.refA[(size_t)j].c_str(), fmt_g(s.freq[(size_t)j], 3).c_str(), fmt_g(c.b[(size_t)j], 4).c_str(), fmt_g(c.se[(size_t)j], 3).c_str(),
+            const double inf = s.info_ld[(size_t)j];
+            snprintf(b, sizeof b, "  %-4d%-*s  %-*s  %-9s%-8s%-10s%-10s%-10s%-10s%-10s%-10s%-13s%s", (int)k + 1, wid, s.id[(size_t)j].c_str(), wea,
+                     s.refA[(size_t)j].c_str(), fmt_g(s.freq[(size_t)j], 3).c_str(), std::isfinite(inf) ? fmt_g(inf, 3).c_str() : "NA",
+                     fmt_g(c.b[(size_t)j], 4).c_str(), fmt_g(c.se[(size_t)j], 3).c_str(),
                      fmt_g(c.p[(size_t)j], 3).c_str(), fmt_g(bJ(i), 4).c_str(), fmt_g(sej(i), 3).c_str(), fmt_g(pJ(i), 3).c_str(),
                      fmt_g(rm[k], 3).c_str(), std::isfinite(ru[k]) ? fmt_g(ru[k], 3).c_str() : "NA");
             log_line(b);
@@ -935,6 +977,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         }
         for (size_t k = 0; k < sig.size(); k++) { st.cs_total += cs_size[k]; st.cs_have += in_cs[k] == 1; }
         st.sig = sig; st.size = cs_size; st.top = cs_top; st.top_pp = cs_top_ppv; st.max_r2 = max_r2; st.max_with = max_with; st.top_r2 = cs_top_r2;
+        st.top_info = cs_top_info;
         return st;
     };
 
@@ -991,7 +1034,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
                 if (c.steps.size() > show) log_line("  ... " + fmt_int((long long)(c.steps.size() - show)) + " more steps");
             }
             show_joint_p = fwd;
-            if (slct.empty()) return 0;
+            if (slct.empty()) { if (a.ld_check) c.ld_check_run(a.out); return 0; }   // nothing selected: the LD check still runs
         } else {
             long long listed = -1;
             if (!a.extract.empty()) {
@@ -1012,7 +1055,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
                 log_row("Kept", fmt_int((long long)slct.size()));
                 log_row("LD rows read", fmt_int(ld.rows_read) + " of " + fmt_int((long long)m));
                 show_joint_p = false;
-                if (slct.empty()) return 0;
+                if (slct.empty()) { if (a.ld_check) c.ld_check_run(a.out); return 0; }
             } else {
                 log_section("Joint analysis");
                 log_row("SNPs", n_in);
@@ -1028,8 +1071,10 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
             // elimination removed (GCTA leaves them out of its output)
             vector<int> out_rem = rem;
             out_rem.insert(out_rem.end(), c.eliminated.begin(), c.eliminated.end());
+            out_rem.insert(out_rem.end(), c.skipped.begin(), c.skipped.end());
             std::sort(out_rem.begin(), out_rem.end());
-            if ((c.last_cond_set != c.cur || !c.eliminated.empty()) && !out_rem.empty()) {
+            out_rem.erase(std::unique(out_rem.begin(), out_rem.end()), out_rem.end());
+            if ((c.last_cond_set != c.cur || !c.eliminated.empty() || !c.skipped.empty()) && !out_rem.empty()) {
                 const vector<CondOut> cc = c.conditional(out_rem);
                 c.last_cond.clear();
                 for (size_t r = 0; r < out_rem.size(); r++) c.last_cond[out_rem[r]] = cc[r];
@@ -1061,13 +1106,15 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
             }
             char lb[1024];
             log_line("");
-            snprintf(lb, sizeof lb, "  %-5s%-*s  %-6s%-*s  %-8s%s", "Set", w1, "Signal SNP", "SNPs", w2, "Top SNP", "Top PP", "Largest r2 with another set");
+            snprintf(lb, sizeof lb, "  %-5s%-*s  %-6s%-*s  %-8s%-10s%s", "Set", w1, "Signal SNP", "SNPs", w2, "Top SNP", "Top PP", "Top INFO",
+                     "Largest r2 with another set");
             log_line(lb);
             const size_t show = std::min<size_t>(st.sig.size(), 30);
             for (size_t k = 0; k < show; k++) {
                 const string mr = std::isfinite(st.max_r2[k]) ? fmt_g(st.max_r2[k], 3) + " (set " + std::to_string(st.max_with[k] + 1) + ")" : "NA (one set)";
-                snprintf(lb, sizeof lb, "  %-5d%-*s  %-6lld%-*s  %-8s%s", (int)k + 1, w1, s.id[(size_t)st.sig[k]].c_str(), st.size[k], w2, st.top[k].c_str(),
-                         std::isfinite(st.top_pp[k]) ? fmt_g(st.top_pp[k], 3).c_str() : "NA", mr.c_str());
+                const string ti = st.top_info[k] == "NA" ? string("NA") : fmt_g(atof(st.top_info[k].c_str()), 3);
+                snprintf(lb, sizeof lb, "  %-5d%-*s  %-6lld%-*s  %-8s%-10s%s", (int)k + 1, w1, s.id[(size_t)st.sig[k]].c_str(), st.size[k], w2, st.top[k].c_str(),
+                         std::isfinite(st.top_pp[k]) ? fmt_g(st.top_pp[k], 3).c_str() : "NA", ti.c_str(), mr.c_str());
                 log_line(lb);
             }
             if (st.sig.size() > show) log_line("  ... " + fmt_int((long long)(st.sig.size() - show)) + " more in " + a.out + ".signals.tsv");
@@ -1088,10 +1135,10 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         if (pg.empty()) die("none of the SNPs in " + a.cond + " is analysed");
         for (int j : pg) (void)c.R(j);
         for (int j : pg) if (c.unusable[(size_t)j]) die("given SNP " + s.id[(size_t)j] + " has no LD in the LD matrix, or an effective N <= 0");
-        string o = "SNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tBETA\tSE\tP\n";
+        string o = "SNP\tCHR\tBP\tEA\tREF\tEA_FREQ\tINFO_LD\tBETA\tSE\tP" + gsuf + "\n";
         for (int j : pg)
             o += s.id[(size_t)j] + "\t" + s.chr[(size_t)j] + "\t" + std::to_string(s.bp[(size_t)j]) + "\t" + s.refA[(size_t)j] + "\t" + s.other[(size_t)j] + "\t" +
-                 gcta_num(s.freq[(size_t)j]) + "\t" + gcta_num(c.b[(size_t)j]) + "\t" + gcta_num(c.se[(size_t)j]) + "\t" + gcta_num(c.p[(size_t)j]) + "\n";
+                 gcta_num(s.freq[(size_t)j]) + "\t" + info_str(j) + "\t" + gcta_num(c.b[(size_t)j]) + "\t" + gcta_num(c.se[(size_t)j]) + "\t" + gcta_num(c.p[(size_t)j]) + "\n";
         write_out(a.out + ".given.tsv", o, "Given SNPs");
         if (!c.init_B(pg)) die("the given SNPs are collinear (R^2 above --cojo-collinear, or their LD matrix is near singular)");
         const vector<CondOut> cc = c.conditional(rem);

@@ -144,16 +144,19 @@ for rep in range(a.reps):
         out = run(tag, ld, opts, "cond_" + name, ["--cojo-cond", f"{work}/{tag}.causal"])
         chis, n05 = [], 0
         if out and os.path.exists(out + ".cond.tsv"):
-            for l in open(out + ".cond.tsv").read().splitlines()[1:]:
-                w = l.split("\t")   # SNP CHR BP EA REF EA_FREQ N_EFF BETA SE P EA_FREQ_LD BETA_C SE_C P_C
-                if w[11] == "NA":
+            T = open(out + ".cond.tsv").read().splitlines()
+            hc = T[0].split("\t")
+            cb, cs, cp = hc.index("BETA_C"), hc.index("SE_C"), hc.index("P_C")
+            for l in T[1:]:
+                w = l.split("\t")
+                if w[cb] == "NA":
                     continue
                 j = ids[w[0]]
                 if r2c[j].max() >= 0.8:
                     continue
-                z = float(w[11]) / float(w[12])
+                z = float(w[cb]) / float(w[cs])
                 chis.append(z * z)
-                n05 += float(w[13]) < 0.05
+                n05 += float(w[cp]) < 0.05
         rec.update(null_snps=len(chis), mean_chisq=float(np.mean(chis)) if chis else float("nan"), p05=n05 / max(1, len(chis)))
         rows.append(rec)
     print(f"rep {rep + 1}/{a.reps}: chr{c} {start}, {m} SNPs, {len(causal)} causal", flush=True)

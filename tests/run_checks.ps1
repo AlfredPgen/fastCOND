@@ -55,8 +55,7 @@ foreach ($opt in @(@('exact'), @('resve'), @('exact','resve'))) {
     $nm = 'opt_' + ($opt -join '_')
     Run $nm ($base + '--cojo-slct' + $fl)
     $r = & $py -P "$g\tests\check_options.py" "$td\r600k" "$o\$nm" @opt
-    $bj = [double](($r[0] -split 'bJ ')[1] -split ',')[0]; $sec = [double](($r[1] -split 'max SE ')[1])
-    Check "--$($opt -join ' --') equals numpy" ($bj -lt 1e-5 -and $sec -lt 1e-5) "($($r -join '; '))"
+    Check "--$($opt -join ' --'): effects, SEs and p-values equal numpy" ($LASTEXITCODE -eq 0) "($($r -join '; '))"
     Run ($nm + '_g') ($base + '--cojo-slct', '--algo', 'gcta' + $fl)
     Check "--$($opt -join ' --'): --algo gcta equals fast" ((Same "$o\$nm.joint.tsv" "$o\${nm}_g.joint.tsv") -and (Same "$o\$nm.cond.tsv" "$o\${nm}_g.cond.tsv"))
 }
@@ -77,11 +76,13 @@ Check 'it stays in the conditional output, its result NA' ($row.Count -eq 1 -and
 Run 'sig' ($base + '--cojo-slct', '--cojo-signal-cond', '--cojo-cs', '--ld-check')
 $sig = Get-Content "$o\sig.signals.tsv" | Select-Object -Skip 1 | ForEach-Object { ,($_ -split "`t") }
 $jma = @{}; Get-Content "$o\sig.joint.tsv" | Select-Object -Skip 1 | ForEach-Object { $w = $_ -split "`t"; $jma[$w[0]] = $w }
-$ok = $true
+$jh = (Get-Content "$o\sig.joint.tsv" -TotalCount 1) -split "`t"; $cbj = [Array]::IndexOf($jh, 'BETA_J'); $csj = [Array]::IndexOf($jh, 'SE_J')
+$ok = $cbj -ge 0 -and $csj -ge 0
 for ($k = 1; $k -le $sig.Count; $k++) {
     $snp = $sig[$k - 1][1]
+    $sh = (Get-Content "$o\sig.signal$k.tsv" -TotalCount 1) -split "`t"; $cb = [Array]::IndexOf($sh, 'BETA'); $cs = [Array]::IndexOf($sh, 'SE')
     $row = Get-Content "$o\sig.signal$k.tsv" | Where-Object { ($_ -split "`t")[0] -eq $snp } | ForEach-Object { ,($_ -split "`t") }
-    if ($row[7] -ne $jma[$snp][11] -or $row[8] -ne $jma[$snp][12]) { $ok = $false }   # BETA SE against BETA_J SE_J
+    if ($cb -lt 0 -or $row[$cb] -ne $jma[$snp][$cbj] -or $row[$cs] -ne $jma[$snp][$csj]) { $ok = $false }   # BETA SE against BETA_J SE_J
 }
 Check 'each signal''s own row in its .signalK.tsv equals its joint effect and SE' $ok
 $cin = [Array]::IndexOf(((Get-Content "$o\sig.signals.tsv" -TotalCount 1) -split "`t"), 'SNP_IN_CS')
@@ -100,6 +101,20 @@ Check 'LD check flags exactly the SNP with a flipped effect' (($rem -join ',') -
 # 6. the SEs of different programs: ordinary-regression and score-test SEs of the same noise-free GWAS give the same
 #    selection and joint effects (and GCTA's formulas, for contrast, do not)
 foreach ($line in (& $py -P "$g\tests\check_se_types.py" "$td\r600k" $exe "$o\se_types")) {
+    $det = if ($line -match '(\(.*\))$') { $Matches[1] } else { '' }
+    Check ($line.Substring(6) -replace ' \(.*$', '') ($line.StartsWith('PASS')) $det
+}
+# 7. INFO_LD: the info column of the --ld-freq file (as fastLD 1.2.0 writes it) carried into every output
+$fq = Get-Content "$td\r600k.freq"
+$k = 0
+@("$($fq[0]) info") + ($fq | Select-Object -Skip 1 | ForEach-Object { $k++; "$_ {0}" -f [Math]::Round(0.3 + 0.7 * (($k * 37) % 101) / 100, 6) }) | Set-Content -Encoding ascii "$o\info.freq"
+Run 'info' ($base + '--cojo-slct', '--ld-freq', "$o\info.freq", '--cojo-signal-cond', '--cojo-cs')
+$r = & $py -P "$g\tests\check_info.py" "$o\info.freq" "$o\info"
+Check 'INFO_LD in every output equals the --ld-freq file''s info' ($LASTEXITCODE -eq 0) "($r)"
+# 8. synthetic regions for paths real data rarely reaches (the 0.4.0 review): backward elimination beside a rare SNP, a
+#    candidate refused at entry, --cojo-top-SNPs 1, 'nan' and '0.0', --cojo-gc names, the LD check with nothing selected
+#    and past 200 rounds
+foreach ($line in (& $py -P "$g\tests\check_edge_cases.py" $exe "$o\edge")) {
     $det = if ($line -match '(\(.*\))$') { $Matches[1] } else { '' }
     Check ($line.Substring(6) -replace ' \(.*$', '') ($line.StartsWith('PASS')) $det
 }

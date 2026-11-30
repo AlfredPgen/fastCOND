@@ -1,7 +1,7 @@
 ---
 title: "fastCOND and GCTA-COJO"
 subtitle: "Where they differ, and where fastCOND is faster"
-date: "30 November 2026 (fastCOND 0.4.0, GCTA 1.94.1)"
+date: "30 November 2026 (fastCOND 0.5.0, GCTA 1.94.1)"
 ---
 
 # Summary
@@ -41,15 +41,15 @@ $j$ outside $S$ has the conditional effect $b_{C,j} = b_j - z_{N,j}^\top b_J / D
 the same cross terms. Its standard error is $\sqrt{V_p / D_j}$.
 
 Selection adds the candidate with the smallest conditional p-value while it is below the cut-off ($5\times10^{-8}$)
-and the candidate passes two checks. Its $R^2$ with the selected SNPs must be at most 0.9. The condition number of the
-selected SNPs' LD matrix must be at most 900. After each addition, selected SNPs whose joint p-value exceeds the
-cut-off are removed. Above a cut-off of $10^{-3}$ the selection is forward only. fastCOND writes the same results as
+and the enlarged set passes two checks: every SNP's $R^2$ with the others must be at most 0.9, and the LDLT pivots of
+the set's genotype covariance matrix may differ by at most a factor of 900. After each addition, selected SNPs whose
+joint p-value exceeds the cut-off are removed. Above a cut-off of $10^{-3}$ the selection is forward only. fastCOND writes the same results as
 tab-separated files with effgwas's column names: `.joint.tsv`, `.cond.tsv`, `.joint_ld.tsv` and `.given.tsv` (GCTA's
 `.jma.cojo`, `.cma.cojo`, `.ldr.cojo` and `.given.cojo`).
 
 # Where they differ
 
-| | GCTA 1.94.1 | fastCOND 0.4.0 |
+| | GCTA 1.94.1 | fastCOND 0.5.0 |
 |---|---|---|
 | LD | Computed from the reference genotypes (PLINK files), held in memory: for each added SNP, its covariance with every SNP within the window | Read from an LD matrix: fastLD's text matrix (plain, or gzip with one member per row) with its Z file, or BCOR; only the rows of selected SNPs |
 | Row order and alleles | SNP names; the effect allele checked against the `.bim` | The Z file gives the matrix's row order and the alleles that r refers to; both alleles must match, and the position when the summary statistics have it; a name twice in the Z file stops the run |
@@ -61,7 +61,8 @@ tab-separated files with effgwas's column names: `.joint.tsv`, `.cond.tsv`, `.jo
 | Conditional SE | $\sqrt{V_p/D_j}$ since 2017, conservative by the factor $1 - R^2$ of the SNP's LD with the selected set | By default the joint-model effect and its exact SE, $\sqrt{V_p\,/\,(D_j - z_{N,j}^\top B_N^{-1} z_{N,j})}$; `--gcta-compatible` gives GCTA's |
 | Residual variance | $V_p$ (except with `--cojo-actual-geno`) | $V_p$ by default; `--cojo-residual-ve` the variance left after the selected SNPs |
 | LD panel other than the GWAS sample | No option | `--ld-ridge L` shrinks the off-diagonal LD by $1/(1+L)$ |
-| Removed SNPs | Not in `.cma.cojo` | In `.cond.tsv`, conditional on the final set; the log lists each step of the selection |
+| Collinearity checks | $R^2 \le 0.9$, and pivots within a factor of 900 on the variance scale, which refuses a rare SNP for its small variance alone; after a backward removal both are applied again, and when they fail the reduced set is kept unchecked | $R^2 \le 0.9$ only (on the correlation scale it implies the pivot rule); a set reduced by backward elimination is not checked again; `--gcta-compatible` applies GCTA's pivot rule too |
+| Removed and refused SNPs | Not in `.cma.cojo` | In `.cond.tsv`, conditional on the final set, as are candidates refused as collinear at entry; the log lists each step of the selection |
 | More per signal | None | Each signal's joint effect and the variance it explains on its own and beyond the other signals (`.signals.tsv`); every SNP conditioned on the other signals (`--cojo-signal-cond`, for colocalisation and Mendelian randomisation); 95% credible sets, with each SNP's $r^2$ and partial $r^2$ (given the other signals) with the signal SNP and the largest $r^2$ between sets (`--cojo-cs`); and a check of each SNP's z against the z its neighbours and the LD predict (`--ld-check`, as DENTIST) |
 | Log | The analysis steps and the total time | Every stage's time and memory rise, the matching and quality-control counts, the joint model as a table |
 
@@ -148,4 +149,4 @@ where GCTA's form took the tag of a second causal SNP ($r^2 = 0.99$).
 - The LD check flags exactly one SNP whose allele was flipped, and nothing on clean data.
 
 Reference: Yang J, Ferreira T, Morris AP, et al. Conditional and joint multiple-SNP analysis of GWAS summary
-statistics identifies additional variants influencing complex traits. *Nat Genet* 2012;44:369â€“375.
+statistics identifies additional variants influencing complex traits. *Nat Genet* 2012;44:369–375.

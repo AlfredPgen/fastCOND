@@ -28,6 +28,8 @@ struct LdInfo {
     vector<LdSnp> snps;
     vector<double> f2;           // allele2 frequency in the LD sample (NaN unknown): --ld-freq, or a Z-file column
     vector<double> var2;         // the dosage variance in the LD sample, when given (allele2_var: chromosome X, males 0/2)
+    vector<double> info;         // the LD sample's info score (fastLD 1.2.0 --write-freq), NaN unknown
+    bool has_info = false;       // the frequency file has an info column
     bool has_freq = false;
     long long n_samples = 0;
     bool bcor = false;
@@ -49,6 +51,7 @@ struct Snps {
     vector<double> freq, b, se, n_o, info;   // info: NaN without an INFO column
     vector<double> ref_freq;     // the effect allele's frequency in the LD sample (NaN unknown)
     vector<double> ref_var;      // its dosage variance there (NaN unknown: 2p(1-p) is used)
+    vector<double> info_ld;      // the LD sample's info score (NaN unknown)
     size_t size() const { return lidx.size(); }
 };
 // usable lines = dup + absent + bad_alleles + bad_pos + bad_freq + mono + analysed

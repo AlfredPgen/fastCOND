@@ -92,10 +92,8 @@ print("GCTA's rules:", " | ".join(out))
 if worst(out[0], "bJ ", "SE ") > 1e-5 or worst(out[1], "bC ", "SE ") > 1e-5:
     bad.append("GCTA's rules")
 d = run("default", "--cojo-signal-cond", "--cojo-cs")
-out = check("check_options.py", reg, d, "exact")
+out = check("check_options.py", reg, d, "exact")   # exits 1 (and so stops this check) unless every value agrees to 1e-5
 print("default (exact SE):", " | ".join(out))
-if worst(out[0], "bJ ", "SE ") > 1e-5 or worst(out[1], "bC ", "max SE ") > 1e-5:
-    bad.append("default (exact SE)")
 out = check("check_signals.py", reg, d)
 print("signals:", " | ".join(out))
 if worst(out[0], "rel diff ", "R2_UNIQUE max rel diff ", "R2_MARGINAL max rel diff ") > 1e-5 or worst(out[1], "SE ") > 1e-5 or worst(out[2], "MAX_R2_CS ") > 1e-5:
@@ -103,14 +101,29 @@ if worst(out[0], "rel diff ", "R2_UNIQUE max rel diff ", "R2_MARGINAL max rel di
 rv = run("resve", "--cojo-residual-ve")
 out = check("check_options.py", reg, rv, "exact", "resve")
 print("--cojo-residual-ve:", " | ".join(out))
-if worst(out[0], "bJ ", "SE ") > 1e-5 or worst(out[1], "bC ", "max SE ") > 1e-5:
-    bad.append("--cojo-residual-ve")
 # the SEs of different programs (ordinary regression, score test) must give the same selection and joint effects
 st = subprocess.run([sys.executable, os.path.join(here, "check_se_types.py"), reg, exe, os.path.join(work, "se_types")],
                     capture_output=True, text=True)
 print("SE types:\n  " + "\n  ".join(st.stdout.strip().splitlines()))
 if st.returncode != 0 or "FAIL" in st.stdout or not st.stdout.strip():
     bad.append("SE types")
+# synthetic regions for paths real data rarely reaches (backward elimination beside a rare SNP, a candidate refused at
+# entry, --cojo-top-SNPs, 'nan', --cojo-gc names, the LD check with nothing selected and past 200 rounds)
+ec = subprocess.run([sys.executable, os.path.join(here, "check_edge_cases.py"), exe, os.path.join(work, "edge")], capture_output=True, text=True)
+print("edge cases:\n  " + "\n  ".join(ec.stdout.strip().splitlines()))
+if ec.returncode != 0 or "FAIL" in ec.stdout or not ec.stdout.strip():
+    bad.append("edge cases")
+# INFO_LD: an --ld-freq file with an info column, as fastLD 1.2.0 writes it, carried into every output
+fq = os.path.join(work, "info.freq")
+with open(fq, "w", newline="\n") as o:
+    o.write("rsid allele1 allele2 allele2_freq info\n")
+    for j in range(m):
+        o.write(f"{names[j]} A G {f2[j]:.6g} {0.3 + 0.7 * ((j * 37) % 101) / 100:.6g}\n")
+inf = run("info", "--ld-freq", fq, "--cojo-signal-cond", "--cojo-cs")
+out = check("check_info.py", fq, inf)
+print("INFO_LD:", " | ".join(out))
+if not out or " 0 mismatches" not in out[-1]:
+    bad.append("INFO_LD")
 sel = [l.split("\t")[0] for l in open(d + ".joint.tsv").read().splitlines()[1:]]
 print(f"selected {len(sel)}: {' '.join(sel)} (causal {' '.join(names[c] for c in causal)})")
 if not sel:

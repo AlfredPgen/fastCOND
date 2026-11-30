@@ -16,7 +16,7 @@
 #include "cojo.hpp"
 
 #define TOOL_NAME "fastCOND"
-#define TOOL_VERSION "0.4.0"
+#define TOOL_VERSION "0.5.0"
 #define TOOL_TITLE "conditional and joint analysis of GWAS summary statistics with an LD matrix"
 
 static const char* HELP =
@@ -35,7 +35,8 @@ static const char* HELP =
     "  --ld-freq F       the LD sample's allele frequencies (rsid allele1 allele2 allele2_freq; or that column in the Z file):\n"
     "                    SNPs whose frequency differs from the GWAS's by more than --diff-freq (default 0.2) are dropped,\n"
     "                    and monomorphic ones; the SNP variances come from these frequencies (allele2_var: the dosage\n"
-    "                    variance, as fastLD --write-freq writes it)\n"
+    "                    variance, as fastLD --write-freq writes it), and each SNP's info score (info, fastLD 1.2.0) is\n"
+    "                    reported as INFO_LD in every output\n"
     "  --ld-in-memory    BCOR: hold the whole triangle (faster when many rows are needed; by default rows are read when needed)\n"
     "  --ld-ridge L      off-diagonal r x 1 / (1 + L): for an LD panel that is not the GWAS sample itself\n"
     "\n"
@@ -134,6 +135,7 @@ int main(int argc, char** argv) {
     if (a.collinear < 0.01 || a.collinear > 0.99) die("--cojo-collinear must be between 0.01 and 0.99");
     a.wind = (long long)(num("--cojo-wind", 10000) * 1000);
     a.top = (long long)num("--cojo-top-SNPs", -1);
+    if (a.top != -1 && a.top < 1) die("--cojo-top-SNPs must be 1 or more");
     a.out_pc = num("--restrict-output-pC", -1);
     a.gc = fl.count("--cojo-gc") > 0;
     if (kv.count("--cojo-gc")) a.gc_val = num("--cojo-gc", -1);

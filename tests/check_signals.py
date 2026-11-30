@@ -46,17 +46,18 @@ print(f"joint R2: numpy {r2:.6g}, fastCOND {got:.6g}, rel diff {abs(got / r2 - 1
 worst = 0.0
 for k, s in enumerate(sig):
     given = [x for x in sig if x != s]
-    rows = [l.split("\t") for l in open(f"{run}.signal{k + 1}.tsv").read().splitlines()[1:]]
+    T = [l.split("\t") for l in open(f"{run}.signal{k + 1}.tsv").read().splitlines()]
+    cb, cse, rows = T[0].index("BETA"), T[0].index("SE"), T[1:]
     BNi = np.linalg.inv(BN(given, given)) if given else None
     bg = BNi @ (D[given] * b[given]) if given else None
     for r in rows[:: max(1, len(rows) // 20)]:
-        if r[7] == "NA":
+        if r[cb] == "NA":
             continue
         j = idx[r[0]]
         zn = BN([j], given)[0] if given else np.zeros(0)
         nu = D[j] * b[j] - (zn @ bg if given else 0)
         den = D[j] - (zn @ BNi @ zn if given else 0)
-        worst = max(worst, abs(float(r[7]) / (nu / den) - 1) if abs(nu / den) > 1e-6 else 0, abs(float(r[8]) / np.sqrt(Vp / den) - 1))
+        worst = max(worst, abs(float(r[cb]) / (nu / den) - 1) if abs(nu / den) > 1e-6 else 0, abs(float(r[cse]) / np.sqrt(Vp / den) - 1))
 print(f"signal datasets: max rel diff of BETA and SE {worst:.1e}")
 # the credible sets: each SNP's r^2 and partial r^2 (given the other signals) with its signal SNP, and each set's
 # largest r^2 with another set
