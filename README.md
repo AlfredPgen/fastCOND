@@ -73,14 +73,14 @@ sample (fastLD 1.2.0 or later), is reported as `INFO_LD` in every output.
 |---|---|---|
 | `--cojo-p P` | 5e-8 | p cut-off of the selection |
 | `--cojo-top-SNPs N` | | select at most N SNPs, with a p cut-off of 0.5 (as GCTA) |
-| `--cojo-collinear R2` | 0.9 | largest $R^2$ of any selected SNP with the others (see [The model](#the-model)) |
+| `--cojo-collinear R2` | 0.9 | largest $`R^2`$ of any selected SNP with the others (see [The model](#the-model)) |
 | `--cojo-wind KB` | 10000 | LD beyond it, and between chromosomes, taken as 0 |
 | `--cojo-residual-ve` | off | residual variance after the selected SNPs instead of the phenotypic variance, for an LD matrix of the GWAS's own people; it matters where the signals explain much of the variance |
 | `--cojo-gc [VAL]` | off | genomic control (VAL, or the median chi-square / 0.455) |
 | `--restrict-output-pC P` | | only conditional rows with pC below P |
 | `--gcta-compatible` | off | GCTA's rules (see [Compared with GCTA-COJO](#compared-with-gcta-cojo)); `--cojo-exact` keeps the exact conditional SE with them |
 | `--ld-n N` | | people in the LD sample (BCOR files carry it); a joint model may not have more SNPs |
-| `--ld-ridge L` | 0 | off-diagonal r multiplied by $1/(1+L)$, for an LD panel that is not the GWAS sample |
+| `--ld-ridge L` | 0 | off-diagonal r multiplied by $`1/(1+L)`$, for an LD panel that is not the GWAS sample |
 | `--ld-in-memory` | off | BCOR: hold the whole matrix (fastest when many rows are needed) |
 | `--cojo-signal-cond` | off | per signal, every SNP conditioned on the other signals: `OUT.signal1.tsv`, ... |
 | `--cojo-cs` | off | per signal, posterior probabilities and a credible set: `OUT.cs.tsv` |
@@ -96,7 +96,7 @@ sample (fastLD 1.2.0 or later), is reported as `INFO_LD` in every output.
 All outputs are tab-separated, with effgwas's column names. Every run also writes `OUT.log`: the inputs, the SNP
 matching, the model, each step of the selection, the results as tables, the output files, and each stage's time and
 memory. With `--cojo-gc` every P column is named with `_GC` (`P_GC`, `P_J_GC`, `P_C_GC`), and the per-signal files'
-Z is `Z_GC`, the z divided by $\sqrt{\lambda}$.
+Z is `Z_GC`, the z divided by $`\sqrt{\lambda}`$.
 
 | File | Columns |
 |---|---|
@@ -120,61 +120,78 @@ The columns that are not the GWAS's own:
 | `INFO_LD` | the SNP's info score in the LD sample (`info` of `--ld-freq`; `NA` without it). With LD from the GWAS's own people it is the imputation quality of the GWAS's genotypes |
 | `BETA_J SE_J P_J` | the joint effect of each selected SNP, beside the other selected SNPs |
 | `R_NEXT` | LD r with the next SNP of `OUT.joint.tsv`, as the model uses it (with `--ld-ridge`, shrunk) |
-| `BETA_C SE_C P_C` | the effect of each SNP not selected, conditional on the final set of selected (or given) SNPs, including SNPs removed by backward elimination and candidates refused as collinear at entry; `NA` where its $R^2$ with them exceeds `--cojo-collinear` or it has no LD |
-| `R2_MARGINAL` | the variance the signal SNP explains on its own, $h b^2/V_p$ (its marginal effect, which includes what it carries of other variants through LD) |
-| `R2_UNIQUE` | the variance lost when the signal is dropped from the joint model and the others are refitted, $b_{J,k}^2/(C^{-1})_{kk}/V_p$ |
-| `CS_SIZE CS_TOP_SNP CS_TOP_PP CS_TOP_INFO_LD` | the signal's credible set: its SNPs, and the one with the largest posterior probability, with its info score. `CS_TOP_SNP` can differ from `SNP`: the selection conditions on the SNPs selected before it and skips SNPs whose $R^2$ with them exceeds `--cojo-collinear`, while the set conditions on all other signals and has no such cut-off. The log names a top SNP that the cut-off keeps out of the joint model |
+| `BETA_C SE_C P_C` | the effect of each SNP not selected, conditional on the final set of selected (or given) SNPs, including SNPs removed by backward elimination and candidates refused as collinear at entry; `NA` where its $`R^2`$ with them exceeds `--cojo-collinear` or it has no LD |
+| `R2_MARGINAL` | the variance the signal SNP explains on its own, $`h b^2/V_p`$ (its marginal effect, which includes what it carries of other variants through LD) |
+| `R2_UNIQUE` | the variance lost when the signal is dropped from the joint model and the others are refitted, $`b_{J,k}^2/(C^{-1})_{kk}/V_p`$ |
+| `CS_SIZE CS_TOP_SNP CS_TOP_PP CS_TOP_INFO_LD` | the signal's credible set: its SNPs, and the one with the largest posterior probability, with its info score. `CS_TOP_SNP` can differ from `SNP`: the selection conditions on the SNPs selected before it and skips SNPs whose $`R^2`$ with them exceeds `--cojo-collinear`, while the set conditions on all other signals and has no such cut-off. The log names a top SNP that the cut-off keeps out of the joint model |
 | `SNP_IN_CS` | 1 when the signal SNP is in its own credible set |
-| `MAX_R2_CS` | the largest $r^2$ between a SNP of this signal's credible set and a SNP of another signal's set (this and the two `R2_..._SIGNAL` columns use the LD matrix's r as it is, without `--ld-ridge`) |
+| `MAX_R2_CS` | the largest $`r^2`$ between a SNP of this signal's credible set and a SNP of another signal's set (this and the two `R2_..._SIGNAL` columns use the LD matrix's r as it is, without `--ld-ridge`) |
 | `MAX_R2_CS_SIGNAL` | that other signal. A high value says that two signals may be one |
 | `BETA SE Z P` (`OUT.signalK.tsv`) | each SNP's effect conditional on all signals except K: the joint-model effect beside them, with its exact SE (no collinearity cut-off: a SNP is `NA` only when the other signals explain all of its variance) |
 | `PP CUM_PP` | each SNP's posterior probability of being signal K's variant, and the cumulative sum down the set |
-| `R2_WITH_SIGNAL` | $r^2$ between the SNP and the signal SNP |
-| `PARTIAL_R2_WITH_SIGNAL` | their $r^2$ given the other signals (the partial correlation, with the other signal SNPs regressed out of both). The credible set comes from the signal's conditional dataset, in which the other signals are held fixed, and this is the LD that counts there. A SNP with a low `R2_WITH_SIGNAL` can carry the same conditional association through the haplotypes of the other signals, and a close proxy can carry less of it |
+| `R2_WITH_SIGNAL` | $`r^2`$ between the SNP and the signal SNP |
+| `PARTIAL_R2_WITH_SIGNAL` | their $`r^2`$ given the other signals (the partial correlation, with the other signal SNPs regressed out of both). The credible set comes from the signal's conditional dataset, in which the other signals are held fixed, and this is the LD that counts there. A SNP with a low `R2_WITH_SIGNAL` can carry the same conditional association through the haplotypes of the other signals, and a close proxy can carry less of it |
 | `Z Z_PREDICTED T P REMOVED_IN_ROUND` (`OUT.ldcheck.tsv`) | the SNP's z under the model, the z that the other SNPs and the LD predict, the test of the difference (from the round in which the LD check removed the SNP, or the last round if it stayed), and that round (0: kept) |
 
-The log also gives the variance all signals explain jointly, LD included, $b_J^\top C\, b_J/V_p$. The joint variance
+The log also gives the variance all signals explain jointly, LD included, $`b_J^\top C\, b_J/V_p`$. The joint variance
 is not the sum of the per-signal values: where signals are in LD, the parts overlap.
 
 ## The model
 
-For each SNP $j$ the summary statistics give the effect $b_j$, standard error $s_j$, effect-allele frequency $f_j$
-and sample size $N_j$. Let $h_j$ be the SNP's dosage variance: `allele2_var` from `--ld-freq`, else
-$2f_j(1-f_j)\times$INFO, else $2f_j(1-f_j)$. The SNP enters the model with its sum of squares $D_j = N_j h_j$, and
-$D_j b_j$ is its cross-product with the phenotype.
+For each SNP $`j`$ the summary statistics give the effect $`b_j`$, standard error $`s_j`$, effect-allele frequency $`f_j`$
+and sample size $`N_j`$. Let $`h_j`$ be the SNP's dosage variance: `allele2_var` from `--ld-freq`, else
+$`2f_j(1-f_j)\,\mathrm{INFO}_j`$, else $`2f_j(1-f_j)`$. The SNP enters the model with its sum of squares and its
+cross-product with the phenotype:
 
-In the model the SEs give one number only, the phenotypic variance $V_p$: the median of $N_j h_j s_j^2$ over the SNPs
-with $\chi^2 \le 2$ (the 50 weakest when there are fewer). GWAS programs differ in their SEs. An ordinary regression's
-uses the fitted model's residual variance ($N h s^2 = V_p - h b^2$), a score test's or mixed model's the null model's
-($N h s^2 = V_p$), some with a correction for relatedness. For a SNP without association, $h b^2 \approx 0$ and every
-kind gives the same $V_p$. The same GWAS with either kind of SE therefore gives the same joint and conditional
-results. Only the first SNP of a selection enters on the GWAS's own test, its $(b/s)^2$.
+```math
+D_j = N_j h_j, \qquad D_j b_j .
+```
 
-For a selected set $S$, $B_N$ has $D_j$ on its diagonal and $r_{ij}\min(N_i,N_j)\sqrt{h_i h_j}$ off it. The joint
-effects are $b_J = B_N^{-1}D_S b_S$, with variances $V_e\,\mathrm{diag}(B_N^{-1})$, where $V_e = V_p$, or with
-`--cojo-residual-ve` the residual variance after $S$. For a SNP $j$ outside $S$, with $z_{N,j}$ its column of the same
-cross terms, the conditional effect is the effect of $j$ in the joint model of $S$ and $j$,
-$(D_j b_j - z_{N,j}^\top b_J)/d_j$, with SE $\sqrt{V_e/d_j}$, where $d_j = D_j - z_{N,j}^\top B_N^{-1} z_{N,j}$.
+In the model the SEs give one number only, the phenotypic variance $`V_p`$: the median of $`N_j h_j s_j^2`$ over the SNPs
+with $`\chi^2 \le 2`$ (the 50 weakest when there are fewer). GWAS programs differ in their SEs. An ordinary regression's
+uses the fitted model's residual variance ($`N h s^2 = V_p - h b^2`$), a score test's or mixed model's the null model's
+($`N h s^2 = V_p`$), some with a correction for relatedness. For a SNP without association, $`h b^2 \approx 0`$ and every
+kind gives the same $`V_p`$. The same GWAS with either kind of SE therefore gives the same joint and conditional
+results. Only the first SNP of a selection enters on the GWAS's own test, its $`(b/s)^2`$.
 
-Selection adds the candidate with the largest conditional $z^2$ while its p-value is below the cut-off. A candidate
-whose $R^2$ with the selected SNPs exceeds `--cojo-collinear` (0.9) has no conditional statistic and is never chosen.
-The chosen one enters only if, in the enlarged set, every SNP's $R^2$ with the others is at most 0.9; a candidate
+For a selected set $`S`$, $`B_N`$ has $`D_j`$ on its diagonal and the cross terms off it; the joint effects and their
+variances are
+
+```math
+(B_N)_{ij} = r_{ij}\,\min(N_i,N_j)\,\sqrt{h_i h_j}, \qquad b_J = B_N^{-1} D_S b_S, \qquad \mathrm{Var}(b_J) = V_e\,\mathrm{diag}(B_N^{-1}),
+```
+
+where $`V_e = V_p`$, or with `--cojo-residual-ve` the residual variance after $`S`$. For a SNP $`j`$ outside $`S`$, with
+$`z_{N,j}`$ its column of the same cross terms, the conditional effect is the effect of $`j`$ in the joint model of $`S`$
+and $`j`$:
+
+```math
+b_{C,j} = \frac{D_j b_j - z_{N,j}^\top b_J}{d_j}, \qquad \mathrm{SE}_{C,j} = \sqrt{V_e / d_j}, \qquad d_j = D_j - z_{N,j}^\top B_N^{-1} z_{N,j} .
+```
+
+Selection adds the candidate with the largest conditional $`z^2`$ while its p-value is below the cut-off. A candidate
+whose $`R^2`$ with the selected SNPs exceeds `--cojo-collinear` (0.9) has no conditional statistic and is never chosen.
+The chosen one enters only if, in the enlarged set, every SNP's $`R^2`$ with the others is at most 0.9; a candidate
 refused here is not tried again. GCTA (`--gcta-compatible`) also requires the pivots of the set's genotype covariance
 matrix to differ by at most a factor of 900; on that variance scale the rule refuses a rare SNP for its small
 variance alone, even without LD. After each addition, selected SNPs whose joint p-value exceeds the cut-off are
-removed; they do not enter again. Above a cut-off of $10^{-3}$ the selection is forward only.
+removed; they do not enter again. Above a cut-off of $`10^{-3}`$ the selection is forward only.
 
 **Credible sets.** Each signal's dataset holds every SNP's conditional effect given the other signals. Assuming one
 variant behind the signal, each SNP's posterior probability is proportional to its Wakefield approximate Bayes
-factor, with the effect's prior $N(0, W)$, $W = (0.15\,\mathrm{SD}_y)^2$ by default. The credible set takes SNPs in
+factor, with the effect's prior $`N(0, W)`$, $`W = (0.15\,\mathrm{SD}_y)^2`$ by default. The credible set takes SNPs in
 decreasing order of probability until their sum reaches 95%.
 
-**LD check.** Each SNP's z under the model, $z_j = b_j\sqrt{N_j h_j/V_p}$ (the same for every kind of SE), is
-compared with the z that all other SNPs predict under $z \sim N(R\theta, R + \lambda I)$:
-$T_j = (\Omega z)_j^2/\Omega_{jj}$ with $\Omega = (R + \lambda I)^{-1}$, a chi-square with 1 df where there is no
-effect. The SNP with the largest $T$ is removed and the rest are tested again until none has $P < 5\times10^{-8}$, as
-DENTIST does. It finds allele flips and an LD panel that does not match the GWAS. A strong signal that its neighbours
-tag poorly can be flagged too.
+**LD check.** Each SNP's z under the model (the same for every kind of SE) is compared with the z that all other SNPs
+predict under $`z \sim N(R\theta, R + \lambda I)`$:
+
+```math
+z_j = b_j \sqrt{N_j h_j / V_p}, \qquad T_j = \frac{(\Omega z)_j^2}{\Omega_{jj}}, \qquad \Omega = (R + \lambda I)^{-1},
+```
+
+a chi-square with 1 df where there is no effect. The SNP with the largest $`T`$ is removed and the rest are tested
+again until none has $`P < 5\times10^{-8}`$, as DENTIST does. It finds allele flips and an LD panel that does not match
+the GWAS. A strong signal that its neighbours tag poorly can be flagged too.
 
 ## Compared with GCTA-COJO
 
@@ -182,13 +199,13 @@ tag poorly can be flagged too.
 |---|---|---|
 | LD | computed from reference genotypes held in memory: for each added SNP, its covariance with every SNP in the window | read from the LD matrix: only the rows of selected SNPs |
 | Matching | SNP names; the effect allele checked against the `.bim` | name, both alleles, and position when given; a name twice in the Z file stops the run |
-| Sample size and phenotypic variance | from each SNP's SE, read as an ordinary regression's: $N_j^* = (V_p - h_j b_j^2)/(h_j s_j^2) + 1$, $V_p = \mathrm{median}_j\, h_j(N_j s_j^2 + N_j b_j^2/(N_j-1))$. A score-test or mixed-model SE then gives $N_j^* \approx N_j(1-R_j^2)$: a quarter of $N$ for a SNP that explains 75% of the variance, as at a strong cis-pQTL, whose joint effect then has too large an SE and can be removed by backward elimination | the N column and the dosage variance; the SEs give only $V_p$, from SNPs without association |
-| Next SNP | smallest conditional p; where p underflows to 0 (z above 37) the first such SNP in position order | largest conditional $z^2$ |
-| Conditional SE | $\sqrt{V_p/D_j}$, as if the SNP were unlinked to $S$: conservative by the factor $1-R^2$ of its LD with $S$ | exact, from the joint model |
+| Sample size and phenotypic variance | from each SNP's SE, read as an ordinary regression's: $`N_j^* = (V_p - h_j b_j^2)/(h_j s_j^2) + 1`$, $`V_p = \mathrm{median}_j\, h_j(N_j s_j^2 + N_j b_j^2/(N_j-1))`$. A score-test or mixed-model SE then gives $`N_j^* \approx N_j(1-R_j^2)`$: a quarter of $`N`$ for a SNP that explains 75% of the variance, as at a strong cis-pQTL, whose joint effect then has too large an SE and can be removed by backward elimination | the N column and the dosage variance; the SEs give only $`V_p`$, from SNPs without association |
+| Next SNP | smallest conditional p; where p underflows to 0 (z above 37) the first such SNP in position order | largest conditional $`z^2`$ |
+| Conditional SE | $`\sqrt{V_p/D_j}`$, as if the SNP were unlinked to $`S`$: conservative by the factor $`1-R^2`$ of its LD with $`S`$ | exact, from the joint model |
 | LD panel other than the GWAS sample | no option | `--ld-ridge` |
 | Outputs | `.jma.cojo`, `.cma.cojo`, `.ldr.cojo`, `.given.cojo` with GCTA's column names; SNPs removed by backward elimination left out | `.joint.tsv`, `.cond.tsv`, `.joint_ld.tsv`, `.given.tsv` with effgwas's column names; removed SNPs in `.cond.tsv` |
 
-`--gcta-compatible` gives GCTA's rules in the first four rows that differ: sample size and $V_p$ from the SE, the next
+`--gcta-compatible` gives GCTA's rules in the first four rows that differ: sample size and $`V_p`$ from the SE, the next
 SNP by p, and the conditional SE of an unlinked SNP.
 
 These faults of GCTA 1.94.1 were found by reading its source (`main/joint_meta.cpp`), and fastCOND does not have
@@ -203,14 +220,14 @@ them:
 
 ## Speed and memory
 
-The cost of each selected SNP, with $n$ reference people, $m$ SNPs in the region and $k$ SNPs selected so far:
+The cost of each selected SNP, with $`n`$ reference people, $`m`$ SNPs in the region and $`k`$ SNPs selected so far:
 
 | Step | GCTA | fastCOND |
 |---|---|---|
-| LD of the added SNP with all SNPs | from the genotypes, $O(nm)$ | one row read, $O(m)$ |
-| The selected set's $k \times k$ matrices | rebuilt and inverted, $O(k^3)$ | the same, $O(k^3)$ (small) |
-| Conditional statistics of all candidates | $O(mk^2)$ | one new row of $U = L^{-1}Z$, then each candidate from running sums: $O(mk)$ |
-| Memory | the genotypes, $nm/4$ bytes | per selected SNP its LD row and its rows of $U$: about $24m$ bytes |
+| LD of the added SNP with all SNPs | from the genotypes, $`O(nm)`$ | one row read, $`O(m)`$ |
+| The selected set's $`k \times k`$ matrices | rebuilt and inverted, $`O(k^3)`$ | the same, $`O(k^3)`$ (small) |
+| Conditional statistics of all candidates | $`O(mk^2)`$ | one new row of $`U = L^{-1}Z`$, then each candidate from running sums: $`O(mk)`$ |
+| Memory | the genotypes, $`nm/4`$ bytes | per selected SNP its LD row and its rows of $`U`$: about $`24m`$ bytes |
 
 A simulated 10-Mb region of 11,448 SNPs (20,000 people), 23 SNPs selected, 24 rows read, one thread:
 
@@ -225,11 +242,11 @@ A simulated 10-Mb region of 11,448 SNPs (20,000 people), 23 SNPs selected, 24 ro
 
 Forty 2-Mb regions of simulated genotypes, each with 2 to 6 causal SNPs (4.1 on average, some pairs in moderate LD)
 explaining 3% of the variance; the GWAS on 10,000 people; the LD from the same people (in sample) or from 10,000
-others (reference panel). A causal SNP counts as found when a selected SNP has $r^2 \ge 0.8$ with it, and a selected
-SNP as false when its $r^2$ with every causal SNP is below 0.5. Calibration conditions on the true causal SNPs and
+others (reference panel). A causal SNP counts as found when a selected SNP has $`r^2 \ge 0.8`$ with it, and a selected
+SNP as false when its $`r^2`$ with every causal SNP is below 0.5. Calibration conditions on the true causal SNPs and
 takes the SNPs then null.
 
-| LD | Conditional SE | Causal found | False signals | Mean null $\chi^2$ | Null P < 0.05 |
+| LD | Conditional SE | Causal found | False signals | Mean null $`\chi^2`$ | Null P < 0.05 |
 |---|---|---|---|---|---|
 | in sample | GCTA's | 2.05 | 0.10 | 0.957 | 0.044 |
 | in sample | exact | 2.08 | 0.07 | 1.008 | 0.048 |
@@ -244,7 +261,7 @@ slightly liberal.
 `tests/run_checks.ps1` runs the checks on a simulated region (its header gives the commands that make the region), and
 the repository's workflow runs `tests/ci_check.py` on every build:
 - joint and conditional effects, SEs and p-values, in fastCOND's model and GCTA's, with and without
-  `--cojo-residual-ve`, the variance explained, the per-signal datasets, and the credible sets' $r^2$ match an
+  `--cojo-residual-ve`, the variance explained, the per-signal datasets, and the credible sets' $`r^2`$ match an
   independent implementation to the six printed digits;
 - one noise-free GWAS (a SNP that explains 60% of the variance and one that explains 1%) with ordinary-regression and
   with score-test SEs gives the same two SNPs, their true joint effects and the same SEs;
