@@ -14,8 +14,8 @@ also updates the selected set's matrices by one row per added SNP instead of reb
 
 With the same LD, fastCOND reproduces GCTA's formulas to the six printed digits. The check is against an independent
 implementation; the comparison with GCTA's own output is still to come. fastCOND does not have four faults found in
-GCTA 1.94.1's source. It also offers the exact conditional standard error as an option. In simulation that SE is
-calibrated with in-sample LD, where GCTA's is conservative.
+GCTA 1.94.1's source. Its default conditional standard error is the exact one. In simulation that SE is calibrated
+with in-sample LD, where GCTA's is conservative. `--gcta-compatible` gives GCTA's rules.
 
 # The shared model
 
@@ -47,8 +47,8 @@ cut-off are removed. Above a cut-off of $10^{-3}$ the selection is forward only.
 | A SNP's variance in $B$ | The reference genotypes' sample variance | $2p(1-p)$ with $p$ from the LD sample's frequencies (or from the GWAS when not given), or the dosage variance itself when given (chromosome X, males coded 0/2) |
 | Frequency check | SNPs whose GWAS and reference frequencies differ by more than 0.2 are dropped | The same, with the LD sample's frequencies from fastLD's frequency file; monomorphic SNPs are dropped too |
 | A SNP without LD | Not applicable (LD computed from the genotypes) | NA rows in the matrix (fastLD: monomorphic or missing in the LD sample): never selected or conditioned on, its conditional result NA |
-| Next SNP | The smallest conditional p; where p underflows to 0 (a chi-square above about 1,400), the first such SNP in position order | The largest conditional $z^2$, the same choice except at underflow; `--gcta-compatible` gives GCTA's rule |
-| Conditional SE | $\sqrt{V_p/D_j}$ since 2017, conservative by the factor $1 - R^2$ of the SNP's LD with the selected set | The same by default; `--cojo-exact` gives the joint-model effect and its exact SE, $\sqrt{V_p\,/\,(D_j - z_{N,j}^\top B_N^{-1} z_{N,j})}$ |
+| Next SNP | The smallest conditional p; where p underflows to 0 (a chi-square above about 1,400), the first such SNP in position order | The largest conditional $z^2$, the same choice except at underflow; `--gcta-compatible` gives GCTA's rule (and GCTA's conditional SE) |
+| Conditional SE | $\sqrt{V_p/D_j}$ since 2017, conservative by the factor $1 - R^2$ of the SNP's LD with the selected set | By default the joint-model effect and its exact SE, $\sqrt{V_p\,/\,(D_j - z_{N,j}^\top B_N^{-1} z_{N,j})}$; `--gcta-compatible` gives GCTA's |
 | Residual variance | $V_p$ (except with `--cojo-actual-geno`) | $V_p$ by default; `--cojo-residual-ve` the variance left after the selected SNPs |
 | LD panel other than the GWAS sample | No option | `--ld-ridge L` shrinks the off-diagonal LD by $1/(1+L)$ |
 | More per signal | None | Each signal's joint effect and the variance it explains (`.signals.tsv`), every SNP conditioned on the other signals (`--cojo-signal-cond`, for colocalisation and Mendelian randomisation), 95% credible sets (`--cojo-cs`), and a check of each SNP's z against the z its neighbours and the LD predict (`--ld-check`, as DENTIST) |
@@ -118,8 +118,10 @@ With in-sample LD, the exact SE is calibrated, while GCTA's is conservative. The
 causal SNPs and fewer false ones. With a reference panel the exact SE is slightly liberal. GCTA's conservative SE
 offsets the panel's sampling noise and lands near nominal. Using the residual variance adds about 3%, the variance the
 causal SNPs explain, and a ridge of 0.02 changes little. The exact SE therefore suits LD from the GWAS people
-themselves, as fastLD computes it in-sample. The settings were compared on the same replicates, so their differences
-are paired.
+themselves, as fastLD computes it in-sample, and it is fastCOND's default. The settings were compared on the same
+replicates, so their differences are paired. Selection changes little on average. In a single region either form can
+pick the better SNP: in the 600-kb test region the exact SE took a SNP with $r^2 = 0.26$ to the nearest causal SNP
+where GCTA's form took the tag of a second causal SNP ($r^2 = 0.99$).
 
 # Checks
 

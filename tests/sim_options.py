@@ -28,13 +28,13 @@ rng = np.random.default_rng(a.seed)
 work = a.out + "_work"
 os.makedirs(work, exist_ok=True)
 
-SETTINGS = [  # name, LD sample, fastCOND options
-    ("gcta_default", "in", []),
-    ("exact", "in", ["--cojo-exact"]),
-    ("exact_resve", "in", ["--cojo-exact", "--cojo-residual-ve"]),
-    ("ref_gcta_default", "ref", []),
-    ("ref_exact", "ref", ["--cojo-exact"]),
-    ("ref_exact_ridge", "ref", ["--cojo-exact", "--ld-ridge", "0.02"]),
+SETTINGS = [  # name, LD sample, fastCOND options (the exact SE is the default; --gcta-compatible gives GCTA's rules)
+    ("gcta_default", "in", ["--gcta-compatible"]),
+    ("exact", "in", []),
+    ("exact_resve", "in", ["--cojo-residual-ve"]),
+    ("ref_gcta_default", "ref", ["--gcta-compatible"]),
+    ("ref_exact", "ref", []),
+    ("ref_exact_ridge", "ref", ["--ld-ridge", "0.02"]),
 ]
 cache = {}
 

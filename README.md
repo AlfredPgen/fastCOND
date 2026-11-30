@@ -1,9 +1,22 @@
 # fastCOND
 
-Conditional and joint analysis of GWAS summary statistics with an LD matrix: the independent association signals
-of a region, their joint effects, and every SNP's effect conditional on them. The model is GCTA-COJO's (Yang et al.
-2012); the LD comes from a matrix made by fastLD (or LDstore v2) instead of genotype files, so the analysis neither
-holds genotypes nor recomputes LD.
+Conditional and joint analysis of GWAS summary statistics with an LD matrix. fastCOND finds the independent
+association signals of a region, their joint effects, and every SNP's effect conditional on them, with the model of
+GCTA-COJO (Yang et al. 2012). The LD comes from a precomputed matrix: the text or BCOR files of fastLD or LDstore v2.
+GCTA computes it from genotype files instead. Only the rows of the SNPs that enter the model are read.
+
+- **No genotypes.** A 10-Mb region of 11,448 SNPs is analysed in 0.6 s with 28 MB of memory.
+- **Cheaper selection.** Selecting $K$ of $m$ SNPs costs $O(mK^2)$. GCTA's cost is $O(Knm + mK^3)$, with a
+  reference sample of $n$ people.
+- **Exact conditional standard errors by default.** In simulation they are calibrated with in-sample LD, where GCTA's
+  are conservative. `--gcta-compatible` gives GCTA's rules.
+- **Stricter input checks.** Both alleles and the position are matched, and GCTA's frequency check is kept. Four
+  faults found in GCTA 1.94.1's source are not carried over.
+- **More per signal.** Every SNP conditioned on the other signals (for colocalisation and Mendelian randomisation),
+  credible sets, the variance explained, and a check of each SNP's z against the LD.
+- **A log with every stage's time and memory.**
+
+A comparison with GCTA, with the formulas, is in [docs/fastCOND_vs_GCTA.pdf](docs/fastCOND_vs_GCTA.pdf).
 
 ## Build
 
@@ -19,104 +32,176 @@ and libdeflate 1.22 are included in `third_party/`.
 
     fastCOND --cojo-file SUMSTATS --ld REGION.ld.gz --ld-z REGION.z --cojo-slct --out OUT
 
-One region per run: the LD matrix of the region, and the summary statistics (any SNPs; those outside the matrix are
-ignored). The options are GCTA's `--cojo-*` options; `--ld` and `--ld-z` replace `--bfile`.
+Each run analyses one region: its LD matrix, and the summary statistics. The summary statistics may hold any SNPs;
+those outside the matrix are ignored. The options follow GCTA's `--cojo-*` options, with `--ld` and `--ld-z` in place
+of `--bfile`.
 
 | Analysis | Option | Outputs |
 |---|---|---|
-| select the independent signals (stepwise) | `--cojo-slct` (`--cojo-forward`, `--cojo-backward`, `--cojo-top-SNPs N`) | `OUT.jma.cojo` joint, `OUT.cma.cojo` conditional, `OUT.ldr.cojo` LD of the selected SNPs |
-| condition on given SNPs | `--cojo-cond SNPLIST` | `OUT.given.cojo`, `OUT.cma.cojo` |
-| joint analysis of SNPs | `--cojo-joint` (all SNPs, or `--extract SNPLIST`) | `OUT.jma.cojo`, `OUT.ldr.cojo` |
+| Select the independent signals (stepwise) | `--cojo-slct` (`--cojo-forward`, `--cojo-backward`, `--cojo-top-SNPs N`) | `OUT.jma.cojo` joint effects, `OUT.cma.cojo` conditional effects, `OUT.ldr.cojo` LD of the selected SNPs, `OUT.signals.tsv` |
+| Condition on given SNPs | `--cojo-cond SNPLIST` | `OUT.given.cojo`, `OUT.cma.cojo` |
+| Joint analysis of SNPs | `--cojo-joint` (all SNPs, or `--extract SNPLIST`) | `OUT.jma.cojo`, `OUT.ldr.cojo`, `OUT.signals.tsv` |
 
-Every run writes `OUT.log`: the inputs, the matching, the model, the results, the time of each step and the peak
-memory.
+Every run writes `OUT.log`. It records the inputs, the SNP matching, the model, the results as tables, the output
+files, and the time and memory of each stage.
 
 ## Inputs
 
-**Summary statistics** (`--cojo-file`), one SNP per line with a header; columns by name, in either convention:
+**Summary statistics** (`--cojo-file`) have one SNP per line and a header. Columns are found by name, in either
+convention:
 
-    SNP EA REF EA_FREQ BETA SE P N        (effgwas's output works as it is; CHR and BP are used when present)
+    SNP EA REF EA_FREQ BETA SE P N        (CHR and BP are used when present)
     SNP A1 A2 freq b se p N               (GCTA's .ma)
 
-EA (A1) is the effect allele, EA_FREQ its frequency, BETA its effect. Lines with BETA, SE or P missing, or SE 0, are
-skipped, and N below 10 stops the run, as in GCTA.
+EA (A1) is the effect allele, EA_FREQ its frequency and BETA its effect. Lines with BETA, SE or P missing, or SE 0,
+are skipped. An N below 10 stops the run.
 
-**LD matrix** (`--ld`), the region's matrix as fastLD writes it:
-- text, plain or gzipped (`.ld.gz`, one gzip member per row as fastLD writes it), with `--ld-z` the Z file given to
-  fastLD (`rsid chromosome position allele1 allele2`). The Z file's order is the matrix's row order;
-- or a BCOR file, which carries its SNP list.
+**LD matrix** (`--ld`) is the region's matrix as fastLD writes it, in one of two forms:
+- text, plain or gzipped (`.ld.gz` with one gzip member per row, as fastLD writes it). `--ld-z` gives the Z file
+  that fastLD was given (`rsid chromosome position allele1 allele2`); its order is the matrix's row order;
+- or a BCOR file, which carries its own SNP list.
 
-The sign of r refers to the Z file's allele2. Each summary-statistics SNP is matched to its matrix row by name, both
-alleles and, when the summary statistics have CHR and BP, position; the sign of r is flipped where the effect allele
-is allele1. Mismatches are listed in `OUT.badsnps`.
+The sign of r refers to the Z file's allele2. Each SNP of the summary statistics is matched to its matrix row by
+name and both alleles. When the summary statistics have CHR and BP, the position must match too. The sign of r is
+flipped where the effect allele is allele1. Mismatches are listed in `OUT.badsnps`.
 
-**LD sample frequencies** (`--ld-freq FILE`: `rsid allele1 allele2 allele2_freq`, or that column in the Z file):
-SNPs whose frequency differs from the GWAS's by more than `--diff-freq` (0.2), and SNPs monomorphic in the LD sample,
-are dropped (`OUT.freq.badsnps`), as GCTA does; each SNP's variance then comes from the LD sample, as in GCTA. A SNP
-whose LD is NA in the matrix (fastLD: monomorphic or missing in the LD sample) is never conditioned on or selected;
-its conditional result is NA.
+**LD sample frequencies** (`--ld-freq FILE`, with columns `rsid allele1 allele2 allele2_freq`, or that column in the
+Z file) enable GCTA's frequency check. SNPs whose frequency differs from the GWAS's by more than `--diff-freq` (0.2)
+are dropped, and so are SNPs monomorphic in the LD sample (`OUT.freq.badsnps`). Each SNP's variance then comes from
+the LD sample. For chromosome X with males coded 0/2, an `allele2_var` column (the dosage variance in the LD sample)
+is used instead of $2p(1-p)$.
+
+A SNP whose LD is NA in the matrix (fastLD: monomorphic or missing in the LD sample) is never selected or conditioned
+on. Its conditional result is NA.
 
 ## Options
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--cojo-p` | 5e-8 | p cut-off of the selection |
-| `--cojo-collinear` | 0.9 | largest R^2 of a SNP with the selected ones |
+| `--cojo-collinear` | 0.9 | largest $R^2$ of a SNP with the selected ones |
 | `--cojo-wind` | 10000 (kb) | LD beyond it, and between chromosomes, taken as 0 |
 | `--cojo-gc [VAL]` | off | genomic control |
-| `--gcta-compatible` | off | the next SNP is the one with the smallest p, as GCTA; by default the largest z^2, the same choice except where p underflows to 0 (z above 37), where GCTA takes the leftmost such SNP |
-| `--cojo-exact` | off | conditional effects as a joint model of the SNP and the selected SNPs gives them, with their exact SE (see below) |
+| `--gcta-compatible` | off | GCTA's rules: the next SNP is the one with the smallest p, and conditional SEs are those of a SNP unlinked to the selected ones. By default the next SNP has the largest conditional $z^2$. That is the same choice except where p underflows to 0 (z above 37), where GCTA takes the first such SNP in position order. The default conditional effects and SEs are those of the joint model of the SNP and the selected ones; `--cojo-exact` keeps them with `--gcta-compatible` |
 | `--cojo-residual-ve` | off | the residual variance after the selected SNPs instead of the phenotypic variance |
-| `--ld-ridge L` | 0 | off-diagonal r x 1 / (1 + L), for an LD panel that is not the GWAS sample |
+| `--ld-ridge L` | 0 | off-diagonal r multiplied by $1/(1+L)$, for an LD panel that is not the GWAS sample |
 | `--ld-in-memory` | off | BCOR: hold the whole matrix (fastest when many rows are needed) |
-| `--algo gcta` | fast | GCTA's own matrix steps, for timing comparisons; the same results |
+| `--algo gcta` | fast | GCTA's own matrix steps, for timing comparisons; the results are the same |
 | `--threads N` | 1 | |
 
-## Beyond GCTA
+## The model
 
-With `--cojo-slct` or `--cojo-joint`, `OUT.signals.tsv` lists each signal's joint effect and the variance it
-explains alone (2p(1-p) bJ^2 / Vp); the log gives the variance the signals explain jointly, LD included
-(bJ' C bJ / Vp). Options, for testing:
+The summary statistics give each SNP $j$ its effect $b_j$, standard error $s_j$, effect-allele frequency $f_j$ and
+sample size $N_j$. With $h_j = 2f_j(1-f_j)$, the phenotypic variance is $V_p = \mathrm{median}_j\, h_j(N_j s_j^2 +
+N_j b_j^2/(N_j-1))$. Each SNP's effective sample size is $N_j^* = (V_p - h_j b_j^2)/(h_j s_j^2) + 1$, and
+$D_j = h_j N_j^*$.
+
+For the selected set $S$, $B_N$ has $D_j$ on its diagonal and $r_{ij}\min(N_i^*,N_j^*)\sqrt{h_i h_j}$ off it. The joint
+effects are $b_J = B_N^{-1}D_S b_S$, with variances $V_p\,\mathrm{diag}(B_N^{-1})$. For a SNP $j$ outside $S$, with
+$z_{N,j}$ its column of the same cross terms:
+
+- **fastCOND's default** is the effect of $j$ in the joint model of $S$ and $j$,
+  $(D_j b_j - z_{N,j}^\top b_J)/d_j$, with SE $\sqrt{V_p/d_j}$, where $d_j = D_j - z_{N,j}^\top B_N^{-1} z_{N,j}$.
+- **GCTA's form** (`--gcta-compatible`) is $b_j - z_{N,j}^\top b_J/D_j$ with SE $\sqrt{V_p/D_j}$. Since 2017 GCTA uses
+  this SE, which is conservative by the factor $1-R^2$ of the SNP's LD with $S$.
+
+Selection adds the strongest candidate while its p-value is below the cut-off and it passes GCTA's two checks. Its
+$R^2$ with the selected SNPs must be at most 0.9, and the selected SNPs' LD matrix must have a condition number of at
+most 900. After each addition, selected SNPs whose joint p-value exceeds the cut-off are removed. Above a cut-off of
+$10^{-3}$ the selection is forward only.
+
+## Per-signal outputs
+
+With `--cojo-slct` or `--cojo-joint`, `OUT.signals.tsv` lists each signal's joint effect and the variance it explains
+alone, $h_j b_{J,j}^2/V_p$. The log gives the variance the signals explain jointly, LD included, $b_J^\top C b_J/V_p$.
 
 | Option | Output | Use |
 |---|---|---|
-| `--cojo-signal-cond` | `OUT.signal1.cond`, ... | per signal, every SNP conditioned on the other signals (exact joint-model effects and SEs): the input of per-signal coloc and MR |
-| `--cojo-cs` (`--cs-prior-sd 0.15`, `--cs-coverage 0.95`) | `OUT.cs.tsv` | per signal, each SNP's posterior probability from Wakefield Bayes factors of those conditional effects, and the credible set: the SNPs that could be the signal |
-| `--ld-check` (`--ld-check-lambda 0.1`) | `OUT.ldcheck.tsv` | each SNP's z against the z its neighbours and the LD predict; the worst is removed and the rest tested again while P < 5e-8 (as DENTIST): allele flips, a mismatched LD panel. Reads the whole matrix |
+| `--cojo-signal-cond` | `OUT.signal1.cond`, ... | Per signal, every SNP conditioned on the other signals (joint-model effects and SEs): the input of per-signal colocalisation and Mendelian randomisation |
+| `--cojo-cs` (`--cs-prior-sd 0.15`, `--cs-coverage 0.95`) | `OUT.cs.tsv` | Per signal, each SNP's posterior probability from Wakefield Bayes factors of those conditional effects, and the credible set |
+| `--ld-check` (`--ld-check-lambda 0.1`) | `OUT.ldcheck.tsv` | Each SNP's z against the z its neighbours and the LD predict. The worst SNP is removed and the rest tested again while P < 5e-8 (as DENTIST does). It finds allele flips and a mismatched LD panel, and reads the whole matrix |
 
-Chromosome X: with males coded 0/2 a SNP's variance is not 2p(1-p). An `allele2_var` column in the `--ld-freq` file
-(the dosage variance in the LD sample, on the GWAS's coding) is then used instead.
+## Compared with GCTA-COJO
 
-## How it relates to GCTA
+| | GCTA 1.94.1 | fastCOND |
+|---|---|---|
+| LD | Computed from the reference genotypes held in memory: for each added SNP, its covariance with every SNP in the window | Read from the LD matrix: only the rows of selected SNPs |
+| Matching | SNP names; the effect allele checked against the `.bim` | The Z file gives row order and alleles; both alleles, and the position when given, must match; a name twice in the Z file stops the run |
+| A SNP's variance in $B$ | The reference genotypes' sample variance | $2p(1-p)$ from the LD sample's frequencies (else the GWAS's), or the dosage variance when given |
+| Next SNP | Smallest conditional p | Largest conditional $z^2$ |
+| Conditional SE | As if the SNP were unlinked to the selected ones | Exact, from the joint model |
+| LD panel other than the GWAS sample | No option | `--ld-ridge` |
 
-The model, the selection and the checks are GCTA 1.94.1's: the phenotypic variance and each SNP's effective N from the
-summary statistics, the joint effects B_N^-1 D b, the collinearity and condition-number checks, stepwise selection with
-backward elimination, the output files and columns. The differences:
+These faults were found by reading GCTA 1.94.1's source (`main/joint_meta.cpp`), and fastCOND does not have them:
 
-- **LD from a matrix**, not genotypes: only the rows of the selected SNPs are read (a text matrix is indexed by line,
-  a fastLD gzip by member), so memory does not grow with the region's square and no LD is computed. The column
-  `freq_geno` is the LD sample's frequency, NA when it is not given.
-- **Faster selection**: each candidate's conditional statistic from the joint effects (O(k) per candidate per step)
-  and its collinearity from a factor that grows by one row per selected SNP, instead of GCTA's rebuilt and
-  re-inverted matrices (O(k^2) per candidate per step).
-- **Stricter matching**: both alleles, and positions when given (GCTA checks the effect allele only).
-- **GCTA faults not carried over**: conditional rows shifted after collinear SNPs are dropped in the last round;
-  stale inverse matrices in `--cojo-backward`; the last line of the summary statistics skipped without a final line
-  break.
-- **The conditional SE.** GCTA (since 2017) gives bC an SE as if the SNP were unlinked to the selected SNPs, which is
-  conservative by the factor 1 - R^2 of its LD with them. `--cojo-exact` gives the joint-model effect and its exact SE.
+- **`--cojo-backward` uses a stale inverse.** Removing a SNP refreshes the inverse matrices only once the conditional
+  matrices exist. Backward-only selection never builds them, so every later joint fit uses an inverse of the wrong
+  size.
+- **Conditional rows shift.** When collinear SNPs are dropped in the last round, the rows of `.cma.cojo` after them
+  carry the next SNP's results.
+- **The last line of the summary statistics is skipped** when the file does not end with a line break.
+- **Ties at p = 0.** Where z exceeds about 37, as at a strong cis-pQTL, p underflows to 0, and the first such SNP in
+  position order is taken, not the strongest.
 
-## Tests
+## Speed and memory
 
-`tests/` holds the checks on simulated data. `make_test_region.py` writes a test region from PLINK files of simulated
-genotypes: the summary statistics, the LD matrix as text and BCOR, its Z file and the region's PLINK files.
-`run_checks.ps1` runs fastCOND on it and checks the results against numpy and across options and LD formats; the
-commands are in its header. `sim_options.py` is the simulation behind the choice of options.
+The table gives the cost of each selected SNP. Here $n$ is the number of reference people, $m$ the region's SNPs, and
+$k$ the SNPs selected so far.
 
-## Licence
+| Step | GCTA | fastCOND |
+|---|---|---|
+| LD of the added SNP with all SNPs | From the genotypes, $O(nm)$ | One row read, $O(m)$ |
+| The selected set's matrices | Rebuilt and inverted, $O(k^3)$ | One new row of the Cholesky factor, $O(k^2)$ |
+| Conditional statistics of all candidates | $O(mk^2)$ per step | $O(mk)$ per step |
+| Memory | The genotypes ($nm/4$ bytes) | The selected SNPs' rows ($8Km$ bytes) |
 
-GPL-3.0 (`LICENSE`). fastCOND implements the conditional and joint analysis of Yang et al. as GCTA 1.94.1 does; its code
-is new. Eigen is under MPL-2.0 and libdeflate under the MIT licence (their licence files are in `third_party/`).
+The next table times a simulated 10-Mb region of 11,448 SNPs, with 22 SNPs selected, on one thread:
+
+| LD input | Run time | Peak memory |
+|---|---|---|
+| Text matrix, 1.39 GB (rows indexed, 22 parsed) | 0.63 s | 28 MB |
+| fastLD gzip, 464 MB (one member per row) | 1.82 s | 77 MB |
+| BCOR, 250 MB, rows read when needed | 1.10 s | 23 MB |
+| BCOR held in memory (`--ld-in-memory`) | 0.20 s | 273 MB |
+
+## The conditional standard error in simulation
+
+The simulation used 40 regions of 2 Mb with simulated genotypes. Each had 2 to 6 causal SNPs, 4.1 on average, some
+pairs in moderate LD, explaining 3% of the variance. The GWAS was on 10,000 people. The LD came from the same people
+or from 10,000 others.
+- **Found:** a causal SNP with a selected SNP at $r^2 \ge 0.8$.
+- **False:** a selected SNP with $r^2 < 0.5$ to every causal SNP.
+- **Calibration:** conditioning on the true causal SNPs, over the SNPs then null.
+
+| LD | Conditional SE | Causal found | False signals | Mean null $\chi^2$ | Null P < 0.05 |
+|---|---|---|---|---|---|
+| In sample | GCTA's | 2.05 | 0.10 | 0.957 | 0.044 |
+| In sample | Exact (default) | 2.12 | 0.07 | 1.007 | 0.048 |
+| Reference panel | GCTA's | 2.05 | 0.07 | 1.002 | 0.050 |
+| Reference panel | Exact (default) | 2.15 | 0.07 | 1.055 | 0.055 |
+
+With in-sample LD, as fastLD computes it, the exact SE is calibrated and GCTA's is conservative. With a reference
+panel the exact SE is slightly liberal. The selection itself changes little: in single regions either form can pick
+the better SNP.
+
+## Validation and tests
+
+The checks in `tests/` run on simulated regions:
+- Joint and conditional effects, SEs and p-values, in both forms, match an independent implementation of the
+  formulas to the six printed digits.
+- The fast and GCTA forms of the matrix steps give byte-identical files.
+- Text, gzipped text and BCOR select the same SNPs.
+- Conditioning on the selected SNPs, and their joint analysis, reproduce the selection's own files.
+- The frequency check drops exactly the SNPs with wrong frequencies, and a SNP without LD is never selected.
+- The LD check flags exactly a planted allele flip and nothing on clean data.
+
+`make_test_region.py` writes a test region from PLINK files of simulated genotypes, and `run_checks.ps1` runs the
+checks; its header gives the commands. `sim_options.py` is the simulation above.
+
+## Licence and citation
+
+GPL-3.0 (`LICENSE`). fastCOND implements the conditional and joint analysis of Yang et al. as GCTA 1.94.1 does; its
+code is new. Eigen is under MPL-2.0 and libdeflate under the MIT licence; their licence files are in `third_party/`.
 
 Yang J, Ferreira T, Morris AP, et al. Conditional and joint multiple-SNP analysis of GWAS summary statistics identifies
 additional variants influencing complex traits. Nat Genet 2012;44:369-375.

@@ -42,10 +42,10 @@ static const char* HELP =
     "  --cojo-joint      joint analysis of all SNPs (or of --extract F): .jma.cojo, .ldr.cojo\n"
     "  --cojo-p P        p cut-off of the selection (default 5e-8); --cojo-collinear R (default 0.9); --cojo-wind KB (10000)\n"
     "  --cojo-gc [VAL]   genomic control; --restrict-output-pC P: only conditional rows with pC below P\n"
-    "  --gcta-compatible the next SNP is the one with the smallest p (default: the largest z^2, which breaks no ties when\n"
-    "                    p underflows)\n"
-    "  --cojo-exact      conditional effects as a joint model of the SNP and the selected ones gives them, with their exact SE\n"
-    "                    (by default the SE is that of a SNP unlinked to them: conservative)\n"
+    "  --gcta-compatible the next SNP is the one with the smallest p, and conditional SEs as if the SNP were unlinked to the\n"
+    "                    selected ones (conservative). Default: the largest z^2 (which breaks no ties when p underflows), and\n"
+    "                    the joint-model effect of the SNP beside the selected ones with its exact SE (--cojo-exact keeps\n"
+    "                    these with --gcta-compatible)\n"
     "  --cojo-residual-ve  the residual variance after the selected SNPs, not the phenotypic variance (matters where they\n"
     "                    explain much, as at a strong pQTL)\n"
     "  --algo fast|gcta  fast (default), or the matrices rebuilt and inverted at every step (for timing); the same results\n"
@@ -131,8 +131,10 @@ int main(int argc, char** argv) {
     a.out_pc = num("--restrict-output-pC", -1);
     a.gc = fl.count("--cojo-gc") > 0;
     if (kv.count("--cojo-gc")) a.gc_val = num("--cojo-gc", -1);
+    // the exact conditional SE by default (the user, 2026-11-30, after the simulation); --gcta-compatible: the smallest
+    // p chooses the next SNP and the SE is that of an unlinked SNP; --cojo-exact keeps the exact SE with it
     a.by_p = fl.count("--gcta-compatible") > 0;
-    a.exact = fl.count("--cojo-exact") > 0;
+    a.exact = !a.by_p || fl.count("--cojo-exact") > 0;
     a.residual_ve = fl.count("--cojo-residual-ve") > 0;
     a.ld_ridge = num("--ld-ridge", 0);
     if (a.ld_ridge < 0) die("--ld-ridge must be 0 or more");

@@ -634,7 +634,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
     else if (n_rv > 0) sv += "; dosage variance for " + fmt_int((long long)n_rv) + " SNPs";
     log_row("SNP variances", sv);
     log_row("Effective N <= 0 (left out)", fmt_int(c.n_bad_nd));
-    log_row("Conditional effects", a.exact ? "joint-model effects with exact SEs (--cojo-exact)" : "SE as if unlinked to the selected SNPs (conservative)");
+    log_row("Conditional effects", a.exact ? "joint-model effects with exact SEs" : "SE as if unlinked to the selected SNPs (conservative; --gcta-compatible)");
     log_row("Residual variance", a.residual_ve ? "after the selected SNPs (--cojo-residual-ve)" : "phenotypic variance");
     log_row("LD window", fmt_int(a.wind / 1000) + " kb");
     if (a.ld_ridge > 0) log_row("LD ridge", "r / (1 + " + fmt_g(a.ld_ridge, 3) + ")");

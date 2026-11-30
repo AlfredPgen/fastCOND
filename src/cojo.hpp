@@ -13,7 +13,7 @@ struct CojoArgs {
     double gc_val = -1;
     bool by_p = false;              // --gcta-compatible: the next SNP has the smallest p (GCTA); default the largest z^2
     bool gcta_algo = false;         // --algo gcta: GCTA's matrices, rebuilt and inverted at every step (for timing)
-    bool exact = false;             // --cojo-exact: joint-model conditional effects with their exact SE (the review)
+    bool exact = true;              // joint-model conditional effects with their exact SE (default; false with --gcta-compatible)
     bool residual_ve = false;       // --cojo-residual-ve: residual variance after the selected SNPs (the review)
     double ld_ridge = 0;            // --ld-ridge L: off-diagonal r x 1 / (1 + L), for an LD panel other than the GWAS sample
     // beyond GCTA (the user, 2026-11-30: "all at least for testing purposes")

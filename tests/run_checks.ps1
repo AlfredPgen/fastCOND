@@ -22,15 +22,17 @@ function Same([string]$a, [string]$b) { (Get-FileHash $a).Hash -eq (Get-FileHash
 function Ids([string]$f) { (Get-Content $f | Select-Object -Skip 1 | ForEach-Object { ($_ -split "`t")[1] }) -join ',' }
 $base = @('--cojo-file', "$td\r600k.ma", '--ld', "$td\r600k.ld", '--ld-z', "$td\r600k.z")
 
-# 1. the default analysis against its stored reference; the two algorithms; z or p order; inputs
+# 1. GCTA's rules (--gcta-compatible: smallest p, the SE of an unlinked SNP) against the stored reference; the default
+#    (exact SE); the two algorithms; the inputs
 Run 'slct' ($base + '--cojo-slct')
+Run 'slct_g' ($base + '--cojo-slct', '--gcta-compatible')
 $ref = "$g\tests\ref"
-if (-not (Test-Path "$ref\slct.jma.cojo")) { New-Item -ItemType Directory -Force $ref | Out-Null; Copy-Item "$o\slct.*.cojo" $ref; "(reference stored)" }
-foreach ($e in 'jma','cma','ldr') { Check "default .$e.cojo equals the reference" (Same "$o\slct.$e.cojo" "$ref\slct.$e.cojo") }
+if (-not (Test-Path "$ref\slct.jma.cojo")) { New-Item -ItemType Directory -Force $ref | Out-Null; foreach ($e in 'jma','cma','ldr') { Copy-Item "$o\slct_g.$e.cojo" "$ref\slct.$e.cojo" }; "(reference stored)" }
+foreach ($e in 'jma','cma','ldr') { Check "--gcta-compatible .$e.cojo equals the reference" (Same "$o\slct_g.$e.cojo" "$ref\slct.$e.cojo") }
+if (-not (Test-Path "$ref\slct_exact.jma.cojo")) { foreach ($e in 'jma','cma','ldr') { Copy-Item "$o\slct.$e.cojo" "$ref\slct_exact.$e.cojo" }; "(reference of the default stored)" }
+foreach ($e in 'jma','cma','ldr') { Check "default (exact SE) .$e.cojo equals its reference" (Same "$o\slct.$e.cojo" "$ref\slct_exact.$e.cojo") }
 Run 'slct_gcta' ($base + '--cojo-slct', '--algo', 'gcta')
 foreach ($e in 'jma','cma','ldr') { Check "--algo gcta .$e.cojo equals fast" (Same "$o\slct.$e.cojo" "$o\slct_gcta.$e.cojo") }
-Run 'slct_byp' ($base + '--cojo-slct', '--gcta-compatible')
-Check '--gcta-compatible selects the same here' (Same "$o\slct.jma.cojo" "$o\slct_byp.jma.cojo")
 Run 'slct_gz' ('--cojo-file', "$td\r600k.ma", '--ld', "$td\r600k.ld.gz", '--ld-z', "$td\r600k.z", '--cojo-slct')
 Check 'gzip text (one member) selects the same' ((Ids "$o\slct.jma.cojo") -eq (Ids "$o\slct_gz.jma.cojo"))
 Run 'slct_bcor' ('--cojo-file', "$td\r600k.ma", '--ld', "$td\r600k.bcor", '--cojo-slct')
@@ -42,11 +44,13 @@ Check '--cojo-cond on the selected SNPs equals the selection''s .cma' (Same "$o\
 Run 'joint' ($base + '--cojo-joint', '--extract', "$o\sel.txt")
 Check '--cojo-joint of the selected SNPs equals the selection''s .jma' (Same "$o\slct.jma.cojo" "$o\joint.jma.cojo")
 # 3. numbers against numpy
-$r = & $py -P "$g\tests\check_formulas.py" "$td\r600k" "$o\slct"
+$r = & $py -P "$g\tests\check_formulas.py" "$td\r600k" "$o\slct_g"
 $mx = [double](($r[0] -split 'bJ ')[1] -split ',')[0]
-Check 'joint bJ equals numpy (default)' ($mx -lt 1e-5) "($($r[0]))"
+Check 'joint bJ equals numpy (--gcta-compatible)' ($mx -lt 1e-5) "($($r[0]))"
 foreach ($opt in @(@('exact'), @('resve'), @('exact','resve'))) {
-    $fl = @(); foreach ($x in $opt) { $fl += @{ 'exact' = '--cojo-exact'; 'resve' = '--cojo-residual-ve' }[$x] }
+    $fl = @()
+    if (-not ($opt -contains 'exact')) { $fl += '--gcta-compatible' }   # the exact SE is the default
+    if ($opt -contains 'resve') { $fl += '--cojo-residual-ve' }
     $nm = 'opt_' + ($opt -join '_')
     Run $nm ($base + '--cojo-slct' + $fl)
     $r = & $py -P "$g\tests\check_options.py" "$td\r600k" "$o\$nm" @opt
