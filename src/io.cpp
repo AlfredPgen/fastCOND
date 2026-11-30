@@ -85,15 +85,17 @@ MaFile read_ma(const string& path) {
         warn(path + ": column names not recognised; columns read by position as SNP A1 A2 freq b se p N");
     }
     m.by_name = by_name;
-    int cchr = -1, cbp = -1;   // optional CHR and BP: the matching then checks positions too
+    int cchr = -1, cbp = -1, cinfo = -1;   // optional CHR and BP (the matching then checks positions too), INFO
     if (by_name)
         for (size_t k = 0; k < h.size(); k++) {
             const string u = upper(h[k]);
             if (u == "CHR" && cchr < 0) cchr = (int)k;
             if ((u == "BP" || u == "POS") && cbp < 0) cbp = (int)k;
+            if ((u == "INFO" || u == "IMPUTATIONINFO") && cinfo < 0) cinfo = (int)k;
         }
     m.has_pos = cchr >= 0 && cbp >= 0;
-    int need = std::max(cchr, cbp) + 1;
+    m.has_info = cinfo >= 0;
+    int need = std::max(std::max(cchr, cbp), cinfo) + 1;
     for (int q = 0; q < 8; q++) need = std::max(need, c[q] + 1);
     for (size_t i = 1; i < L.size(); i++) {
         const vector<string> f0 = split_ws(L[i]);
@@ -108,6 +110,11 @@ MaFile read_ma(const string& path) {
         }
         MaRow r{f[0], upper(f[1]), upper(f[2]), atof(f[3].c_str()), atof(f[4].c_str()), atof(f[5].c_str()), atof(f[6].c_str()), atof(f[7].c_str()), "", -1};
         if (m.has_pos) { r.chr = f0[(size_t)cchr]; r.bp = atoll(f0[(size_t)cbp].c_str()); }
+        if (m.has_info) {
+            const string& v = f0[(size_t)cinfo];
+            const double x = (v == "NA" || v == ".") ? NAN : atof(v.c_str());
+            r.info = x > 0 ? std::min(x, 1.0) : NAN;
+        }
         if (r.n < 10) die(path + ": line " + std::to_string(i + 1) + ": sample size below 10");
         const double h = 2.0 * r.freq * (1.0 - r.freq);
         const double vp = h * r.n * r.se * r.se + h * r.b * r.b * r.n / (r.n - 1.0);
@@ -273,7 +280,7 @@ Snps match_snps(const MaFile& ma, const LdInfo& ld, const string& out, double di
         s.sign.push_back(r.a1 == q.a2 ? 1 : -1);
         mc.flipped += r.a1 == q.a1;
         s.id.push_back(q.id); s.chr.push_back(q.chr); s.bp.push_back(q.bp); s.refA.push_back(r.a1); s.other.push_back(r.a1 == q.a2 ? q.a1 : q.a2);
-        s.freq.push_back(r.freq); s.b.push_back(r.b); s.se.push_back(r.se); s.n_o.push_back(r.n);
+        s.freq.push_back(r.freq); s.b.push_back(r.b); s.se.push_back(r.se); s.n_o.push_back(r.n); s.info.push_back(r.info);
         s.ref_freq.push_back(fref);
         s.ref_var.push_back(l < ld.var2.size() ? ld.var2[l] : std::nan(""));
     }

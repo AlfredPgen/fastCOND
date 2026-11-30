@@ -11,11 +11,12 @@ struct CojoArgs {
     long long top = -1;
     bool gc = false;
     double gc_val = -1;
-    bool by_p = false;              // --gcta-compatible: the next SNP has the smallest p (GCTA); default the largest z^2
+    bool by_p = false;              // --gcta-compatible: GCTA's rules (the next SNP has the smallest p; each SNP's N and the
+                                    // phenotypic variance from its SE, as an ordinary regression's); default the largest z^2,
+                                    // N from the N column, the phenotypic variance from the SNPs without association
     bool gcta_algo = false;         // --algo gcta: GCTA's matrices, rebuilt and inverted at every step (for timing)
     bool exact = true;              // joint-model conditional effects with their exact SE (default; false with --gcta-compatible)
     bool residual_ve = false;       // --cojo-residual-ve: residual variance after the selected SNPs (the review)
-    bool n_from_col = false;        // --n-from-column: each SNP's N from the N column, not from its SE (score-test SEs)
     double ld_ridge = 0;            // --ld-ridge L: off-diagonal r x 1 / (1 + L), for an LD panel other than the GWAS sample
     // beyond GCTA (the user, 2026-11-30: "all at least for testing purposes")
     bool signal_cond = false;       // --cojo-signal-cond: per selected signal, every SNP conditioned on the other signals

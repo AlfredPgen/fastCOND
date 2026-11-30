@@ -100,11 +100,17 @@ out = check("check_signals.py", reg, d)
 print("signals:", " | ".join(out))
 if worst(out[0], "rel diff ", "R2_UNIQUE max rel diff ") > 1e-5 or worst(out[1], "SE ") > 1e-5:
     bad.append("signals")
-nv = run("ncol_resve", "--n-from-column", "--cojo-residual-ve")
-out = check("check_options.py", reg, nv, "exact", "resve", "ncol")
-print("--n-from-column --cojo-residual-ve:", " | ".join(out))
+rv = run("resve", "--cojo-residual-ve")
+out = check("check_options.py", reg, rv, "exact", "resve")
+print("--cojo-residual-ve:", " | ".join(out))
 if worst(out[0], "bJ ", "SE ") > 1e-5 or worst(out[1], "bC ", "max SE ") > 1e-5:
-    bad.append("--n-from-column --cojo-residual-ve")
+    bad.append("--cojo-residual-ve")
+# the SEs of different programs (ordinary regression, score test) must give the same selection and joint effects
+st = subprocess.run([sys.executable, os.path.join(here, "check_se_types.py"), reg, exe, os.path.join(work, "se_types")],
+                    capture_output=True, text=True)
+print("SE types:\n  " + "\n  ".join(st.stdout.strip().splitlines()))
+if st.returncode != 0 or "FAIL" in st.stdout or not st.stdout.strip():
+    bad.append("SE types")
 sel = [l.split("\t")[0] for l in open(d + ".joint.tsv").read().splitlines()[1:]]
 print(f"selected {len(sel)}: {' '.join(sel)} (causal {' '.join(names[c] for c in causal)})")
 if not sel:

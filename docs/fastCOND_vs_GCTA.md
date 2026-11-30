@@ -1,7 +1,7 @@
 ---
 title: "fastCOND and GCTA-COJO"
 subtitle: "Where they differ, and where fastCOND is faster"
-date: "30 November 2026 (fastCOND 0.2.0, GCTA 1.94.1)"
+date: "30 November 2026 (fastCOND 0.3.0, GCTA 1.94.1)"
 ---
 
 # Summary
@@ -15,20 +15,25 @@ also updates the selected set's matrices by one row per added SNP instead of reb
 With the same LD, fastCOND reproduces GCTA's formulas to the six printed digits. The check is against an independent
 implementation; the comparison with GCTA's own output is still to come. fastCOND does not have four faults found in
 GCTA 1.94.1's source. Its default conditional standard error is the exact one. In simulation that SE is calibrated
-with in-sample LD, where GCTA's is conservative. `--gcta-compatible` gives GCTA's rules.
+with in-sample LD, where GCTA's is conservative. Its model also takes each SNP's sample size from the N column, not
+from the SE, so that the summary statistics of any GWAS program serve as they are. `--gcta-compatible` gives GCTA's
+rules.
 
 # The shared model
 
 For each SNP $j$ the summary statistics give the effect $b_j$, its standard error $s_j$, the effect-allele frequency
-$f_j$ and the sample size $N_j$. Both programs then use the same steps.
-
-The phenotypic variance is the median over SNPs of
+$f_j$ and the sample size $N_j$. GCTA estimates the phenotypic variance as the median over SNPs of
 $$V_p = \operatorname{median}_j \; 2f_j(1-f_j)\left(N_j s_j^2 + \frac{N_j b_j^2}{N_j - 1}\right).$$
 Each SNP's effective sample size, from its standard error, is
 $$N_j^{*} = \frac{V_p - 2f_j(1-f_j)\, b_j^2}{2f_j(1-f_j)\, s_j^2} + 1, \qquad D_j = 2f_j(1-f_j)\, N_j^{*}.$$
-This inverts the SE of an ordinary regression, whose residual variance excludes the SNP's own effect. A score test
-(REGENIE, BOLT-LMM, effgwas) uses the residual variance of the null model, and its SE gives
-$N_j^* \approx N_j(1 - R_j^2)$ for a SNP that explains $R_j^2$ of the variance (next section).
+Both invert the SE of an ordinary regression, whose residual variance excludes the SNP's own effect. A score test or
+mixed model (REGENIE, BOLT-LMM, SAIGE, effgwas) uses the residual variance of the null model, and its SE gives
+$N_j^* \approx N_j(1 - R_j^2)$ for a SNP that explains $R_j^2$ of the variance.
+
+fastCOND uses no SNP's SE in the model. Each SNP's $D_j = N_j h_j$ comes from its N column and its dosage variance
+$h_j$: the LD sample's (`fastLD --write-freq`), else $2f_j(1-f_j)\times$INFO, else $2f_j(1-f_j)$. The SEs give only
+$V_p$, the median of $N_j h_j s_j^2$ over the SNPs with $\chi^2 \le 2$. For such SNPs $h_j b_j^2 \approx 0$, and every
+kind of SE gives the same.
 
 For a selected set $S$, $B_N$ has $D_j$ on its diagonal and $r_{ij}\min(N_i^*, N_j^*)\sqrt{2f_i(1-f_i)\,2f_j(1-f_j)}$
 off it. The joint effects are $b_J = B_N^{-1} D_S b_S$ with variances $V_p \operatorname{diag}(B_N^{-1})$. A candidate
@@ -44,12 +49,12 @@ tab-separated files with effgwas's column names: `.joint.tsv`, `.cond.tsv`, `.jo
 
 # Where they differ
 
-| | GCTA 1.94.1 | fastCOND 0.2.0 |
+| | GCTA 1.94.1 | fastCOND 0.3.0 |
 |---|---|---|
 | LD | Computed from the reference genotypes (PLINK files), held in memory: for each added SNP, its covariance with every SNP within the window | Read from an LD matrix: fastLD's text matrix (plain, or gzip with one member per row) with its Z file, or BCOR; only the rows of selected SNPs |
 | Row order and alleles | SNP names; the effect allele checked against the `.bim` | The Z file gives the matrix's row order and the alleles that r refers to; both alleles must match, and the position when the summary statistics have it; a name twice in the Z file stops the run |
 | A SNP's variance in $B$ | The reference genotypes' sample variance | $2p(1-p)$ with $p$ from the LD sample's frequencies (or from the GWAS when not given), or the dosage variance itself when given (chromosome X, males coded 0/2) |
-| Effective N | From each SNP's SE, as for an ordinary regression. With score-test SEs it is $N(1 - R^2)$: a quarter of $N$ for a SNP that explains 75% of the variance, whose joint effect then has too large an SE and can be removed by backward elimination | The same by default; `--n-from-column` takes the N column, and with fastLD's frequencies $D_j$ is the SNP's sum of squares in the LD sample |
+| Sample size and phenotypic variance | From each SNP's SE, read as an ordinary regression's. With score-test or mixed-model SEs (REGENIE, BOLT-LMM, SAIGE, effgwas) a SNP's N is $N(1 - R^2)$: a quarter of $N$ for a SNP that explains 75% of the variance, whose joint effect then has too large an SE and can be removed by backward elimination | The N column and the SNP's dosage variance ($D_j$ is its sum of squares). The SEs give only the phenotypic variance, from the SNPs without association ($\chi^2 \le 2$), where every kind of SE agrees; any program's summary statistics serve as they are |
 | Frequency check | SNPs whose GWAS and reference frequencies differ by more than 0.2 are dropped | The same, with the LD sample's frequencies that `fastLD --write-freq` writes beside the matrix; monomorphic SNPs are dropped too |
 | A SNP without LD | Not applicable (LD computed from the genotypes) | NA rows in the matrix (fastLD: monomorphic or missing in the LD sample): never selected or conditioned on, its conditional result NA |
 | Next SNP | The smallest conditional p; where p underflows to 0 (a chi-square above about 1,400), the first such SNP in position order | The largest conditional $z^2$, the same choice except at underflow; `--gcta-compatible` gives GCTA's rule (and GCTA's conditional SE) |
@@ -114,11 +119,11 @@ which are then null.
 | LD | Conditional SE | Causal found | False signals | Mean null $\chi^2$ | Null P < 0.05 |
 |---|---|---|---|---|---|
 | In sample | GCTA's | 2.05 | 0.10 | 0.957 | 0.044 |
-| In sample | Exact | 2.12 | 0.07 | 1.007 | 0.048 |
-| In sample | Exact, residual variance | 2.12 | 0.07 | 1.038 | 0.052 |
+| In sample | Exact | 2.08 | 0.07 | 1.008 | 0.048 |
+| In sample | Exact, residual variance | 2.10 | 0.07 | 1.039 | 0.052 |
 | Reference panel | GCTA's | 2.05 | 0.07 | 1.002 | 0.050 |
-| Reference panel | Exact | 2.15 | 0.07 | 1.055 | 0.055 |
-| Reference panel | Exact, ridge 0.02 | 2.12 | 0.07 | 1.054 | 0.054 |
+| Reference panel | Exact | 2.12 | 0.07 | 1.057 | 0.055 |
+| Reference panel | Exact, ridge 0.02 | 2.12 | 0.07 | 1.054 | 0.055 |
 
 With in-sample LD, the exact SE is calibrated, while GCTA's is conservative. The exact SE also finds slightly more
 causal SNPs and fewer false ones. With a reference panel the exact SE is slightly liberal. GCTA's conservative SE
@@ -132,8 +137,10 @@ where GCTA's form took the tag of a second causal SNP ($r^2 = 0.99$).
 # Checks
 
 - Joint and conditional effects, SEs and p-values match an independent implementation of the formulas, to the six
-  printed digits, with and without `--cojo-residual-ve` and `--n-from-column`. So do the joint variance explained and
-  each signal's `R2_UNIQUE`.
+  printed digits, with and without `--cojo-residual-ve`. So do the joint variance explained and each signal's
+  `R2_UNIQUE`.
+- The same noise-free GWAS with ordinary-regression SEs and with score-test SEs gives the same selection, the true
+  joint effects and the same joint SEs; GCTA's formulas on the score-test SEs halve the strong SNP's N.
 - The fast and GCTA forms of the matrix steps give byte-identical files under every option.
 - Text, gzipped text and BCOR select the same SNPs.
 - Conditioning on the selected SNPs, and the joint analysis of them, reproduce the selection's own files.

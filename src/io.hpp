@@ -1,5 +1,6 @@
 // fastCOND: summary statistics, the LD file's SNP list, matching, and LD rows.
 #pragma once
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -9,7 +10,7 @@
 #include "util.hpp"
 
 // one line of a GCTA .ma file (SNP A1 A2 freq b se p N); A1 is the effect allele
-struct MaRow { string snp, a1, a2; double freq, b, se, p, n; string chr; long long bp = -1; };   // chr/bp when the file has CHR and BP
+struct MaRow { string snp, a1, a2; double freq, b, se, p, n; string chr; long long bp = -1; double info = NAN; };   // chr/bp with CHR and BP; info with INFO
 struct MaFile {
     vector<MaRow> rows;          // the usable lines, in file order
     vector<double> vp;           // each usable line's phenotypic variance, 2f(1-f)(N se^2 + N b^2 / (N - 1)) (GCTA's estimate)
@@ -17,6 +18,7 @@ struct MaFile {
     long long lines = 0, skipped_na = 0;
     bool by_name = true;         // false: the header named no known columns, read by GCTA's positions
     bool has_pos = false;        // CHR and BP columns present: matched against the LD file's positions too
+    bool has_info = false;       // an INFO column (imputation quality: the dosage variance is about INFO x 2p(1-p))
 };
 MaFile read_ma(const string& path);
 
@@ -44,7 +46,7 @@ struct Snps {
     vector<int8_t> sign;         // +1 when the effect allele is the LD file's allele2, -1 when allele1
     vector<string> id, chr, refA, other;   // refA: the effect allele (EA); other: REF
     vector<long long> bp;
-    vector<double> freq, b, se, n_o;
+    vector<double> freq, b, se, n_o, info;   // info: NaN without an INFO column
     vector<double> ref_freq;     // the effect allele's frequency in the LD sample (NaN unknown)
     vector<double> ref_var;      // its dosage variance there (NaN unknown: 2p(1-p) is used)
     size_t size() const { return lidx.size(); }

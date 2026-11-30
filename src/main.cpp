@@ -16,7 +16,7 @@
 #include "cojo.hpp"
 
 #define TOOL_NAME "fastCOND"
-#define TOOL_VERSION "0.2.0"
+#define TOOL_VERSION "0.3.0"
 #define TOOL_TITLE "conditional and joint analysis of GWAS summary statistics with an LD matrix"
 
 static const char* HELP =
@@ -25,14 +25,17 @@ static const char* HELP =
     "  " TOOL_NAME " --cojo-file SUMSTATS --ld LD [--ld-z Z] (--cojo-slct | --cojo-cond SNPLIST | --cojo-joint) --out PREFIX\n"
     "\n"
     "  --cojo-file F     summary statistics with a header: SNP EA REF EA_FREQ BETA SE P N (as effgwas writes them) or\n"
-    "                    SNP A1 A2 freq b se p N (.ma); EA (A1) is the effect allele; other columns are ignored\n"
+    "                    SNP A1 A2 freq b se p N (.ma); EA (A1) is the effect allele; INFO is used when present, other\n"
+    "                    columns are ignored. The SEs of any program will do (ordinary regression, score test, mixed\n"
+    "                    model): they give only the phenotypic variance, from the SNPs without association\n"
     "  --ld F            the LD matrix of the region: fastLD's text matrix (plain or .gz; needs --ld-z) or a BCOR file;\n"
     "                    the sign of r refers to the Z file's allele2, as fastLD and LDstore v2 write it\n"
     "  --ld-z F          the Z file the text matrix was made from (rsid chromosome position allele1 allele2)\n"
     "  --ld-n N          people in the LD sample (BCOR files carry it); a joint model may not have more SNPs\n"
     "  --ld-freq F       the LD sample's allele frequencies (rsid allele1 allele2 allele2_freq; or that column in the Z file):\n"
     "                    SNPs whose frequency differs from the GWAS's by more than --diff-freq (default 0.2) are dropped,\n"
-    "                    and monomorphic ones; the SNP variances come from these frequencies\n"
+    "                    and monomorphic ones; the SNP variances come from these frequencies (allele2_var: the dosage\n"
+    "                    variance, as fastLD --write-freq writes it)\n"
     "  --ld-in-memory    BCOR: hold the whole triangle (faster when many rows are needed; by default rows are read when needed)\n"
     "  --ld-ridge L      off-diagonal r x 1 / (1 + L): for an LD panel that is not the GWAS sample itself\n"
     "\n"
@@ -42,14 +45,13 @@ static const char* HELP =
     "  --cojo-joint      joint analysis of all SNPs (or of --extract F): .joint.tsv, .joint_ld.tsv\n"
     "  --cojo-p P        p cut-off of the selection (default 5e-8); --cojo-collinear R (default 0.9); --cojo-wind KB (10000)\n"
     "  --cojo-gc [VAL]   genomic control; --restrict-output-pC P: only conditional rows with pC below P\n"
-    "  --gcta-compatible the next SNP is the one with the smallest p, and conditional SEs as if the SNP were unlinked to the\n"
-    "                    selected ones (conservative). Default: the largest z^2 (which breaks no ties when p underflows), and\n"
-    "                    the joint-model effect of the SNP beside the selected ones with its exact SE (--cojo-exact keeps\n"
-    "                    these with --gcta-compatible)\n"
+    "  --gcta-compatible GCTA's rules: each SNP's N and the phenotypic variance from its SE, read as an ordinary regression's\n"
+    "                    SE; the next SNP is the one with the smallest p; conditional SEs as if the SNP were unlinked to the\n"
+    "                    selected ones (conservative). Default: N from the N column, the largest z^2 (which breaks no ties\n"
+    "                    when p underflows), and the joint-model effect of the SNP beside the selected ones with its exact\n"
+    "                    SE (--cojo-exact keeps these SEs with --gcta-compatible)\n"
     "  --cojo-residual-ve  the residual variance after the selected SNPs, not the phenotypic variance (matters where they\n"
     "                    explain much, as at a strong pQTL; for an LD matrix of the GWAS's own people)\n"
-    "  --n-from-column   each SNP's N from the N column, not from its SE: for score-test SEs (effgwas, REGENIE, BOLT), with\n"
-    "                    which the SE gives N (1 - R2) for a SNP that explains R2 of the variance\n"
     "  --algo fast|gcta  fast (default), or the matrices rebuilt and inverted at every step (for timing); the same results\n"
     "\n"
     "  more per signal (with --cojo-slct or --cojo-joint; OUT.signals.tsv always: each signal's joint effect and the\n"
@@ -90,7 +92,7 @@ int main(int argc, char** argv) {
     if (argc < 2 || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) { fputs(HELP, stdout); return 0; }
     if (!strcmp(argv[1], "--version")) { puts(TOOL_NAME " " TOOL_VERSION); return 0; }
     static const std::set<string> FLAGS = {"--cojo-slct", "--cojo-stepwise", "--cojo-forward", "--cojo-backward", "--cojo-joint", "--gcta-compatible", "--ld-in-memory",
-                                           "--cojo-exact", "--cojo-residual-ve", "--cojo-signal-cond", "--cojo-cs", "--ld-check", "--n-from-column"};
+                                           "--cojo-exact", "--cojo-residual-ve", "--cojo-signal-cond", "--cojo-cs", "--ld-check"};
     std::map<string, string> kv;
     std::set<string> fl;
     for (int i = 1; i < argc; i++) {
@@ -138,7 +140,6 @@ int main(int argc, char** argv) {
     a.by_p = fl.count("--gcta-compatible") > 0;
     a.exact = !a.by_p || fl.count("--cojo-exact") > 0;
     a.residual_ve = fl.count("--cojo-residual-ve") > 0;
-    a.n_from_col = fl.count("--n-from-column") > 0;
     a.ld_ridge = num("--ld-ridge", 0);
     if (a.ld_ridge < 0) die("--ld-ridge must be 0 or more");
     a.signal_cond = fl.count("--cojo-signal-cond") > 0;

@@ -18,8 +18,9 @@ for r in ma:
     f[i], b[i], se[i], N[i] = float(r[3]), float(r[4]), float(r[5]), float(r[7])
 Rs = R * np.outer(sign, sign)
 h = 2 * f * (1 - f)
-Vp = np.median(h * N * se ** 2 + h * b ** 2 * N / (N - 1))
-Nd = (Vp - h * b ** 2) / (h * se ** 2) + 1
+u, c2 = N * h * se ** 2, (b / se) ** 2   # fastCOND's model: Vp from the SNPs without association, N the N column
+Vp = np.median(u[c2 <= 2] if (c2 <= 2).sum() >= 50 else u[np.argsort(c2, kind="stable")[:50]])
+Nd = N.copy()
 D = h * Nd
 def BN(a_, c_):
     return np.array([[D[i] if i == j else Rs[i, j] * min(Nd[i], Nd[j]) * np.sqrt(h[i] * h[j]) for j in c_] for i in a_])

@@ -95,9 +95,35 @@ public:
         return i == j ? DN[(size_t)i] : rr(i, j) * std::min(Nd[(size_t)i], Nd[(size_t)j]) * std::sqrt(msx[(size_t)i] * msx[(size_t)j]);
     }
 
+    // fastCOND's model takes nothing from the SEs but the phenotypic variance, so that it holds whichever program wrote
+    // them: an ordinary regression's SE (PLINK, LDAK) has the fitted model's residual variance, a score test's or a mixed
+    // model's (REGENIE, BOLT-LMM, SAIGE, fastGWA, effgwas) the null model's, some with a correction for relatedness. Each
+    // SNP's sum of squares is D_j = N_j h_j, from the N column and its dosage variance h_j. The phenotypic variance is
+    // the median of N h se^2 over the SNPs without association (chi-square <= 2), where every kind of SE gives the
+    // same, since such a SNP has h b^2 ~ 0. GCTA (--gcta-compatible) instead inverts each SNP's SE as an ordinary
+    // regression's (Yang et al. 2012, eq. 13), which for a score-test SE gives N (1 - R2_j): a quarter of N for a SNP that
+    // explains 75% of the variance
+    long long n_vp = 0;                  // the SNPs the phenotypic variance comes from
+    double vp_from_null() {
+        vector<std::pair<double, double>> cu;   // (chi-square, N h se^2)
+        for (size_t j = 0; j < m; j++) {
+            const double u = s.n_o[j] * msx[j] * se[j] * se[j];
+            if (std::isfinite(u) && u > 0 && std::isfinite(chisq[j])) cu.emplace_back(chisq[j], u);
+        }
+        if (cu.empty()) return NAN;
+        vector<double> u0;
+        for (auto& e : cu) if (e.first <= 2.0) u0.push_back(e.second);
+        if (u0.size() < 50) {                    // a region with few such SNPs: the 50 weakest
+            std::stable_sort(cu.begin(), cu.end());
+            u0.clear();
+            for (size_t k = 0; k < std::min<size_t>(50, cu.size()); k++) u0.push_back(cu[k].second);
+        }
+        n_vp = (long long)u0.size();
+        return median_gcta(u0);
+    }
+
     void prepare(const MaFile& ma) {
         Tic t(ST_VP);
-        Vp = median_gcta(ma.vp);
         if (a.gc) gc = a.gc_val > 0 ? a.gc_val : median_gcta(ma.chisq) / 0.455;
         shrink = 1.0 / (1.0 + a.ld_ridge);
         b = s.b; se = s.se;
@@ -107,15 +133,19 @@ public:
             const double z = b[j] / se[j];
             chisq[j] = z * z;
             p[j] = pchisq1(gc > 0 ? chisq[j] / gc : chisq[j]);
+            // the SNP's dosage variance: the LD sample's (fastLD --write-freq; X: males 0/2), else 2p(1-p) x INFO, else
+            // 2p(1-p) (GCTA: 2p(1-p))
             msx[j] = 2.0 * s.freq[j] * (1.0 - s.freq[j]);
+            if (!a.by_p && std::isfinite(s.info[j])) msx[j] *= s.info[j];
             // GCTA: the reference genotypes' variance; here 2p(1-p) of the LD sample's frequency when known, else the GWAS's
             const double fr = s.ref_freq[j], vr = s.ref_var[j];
             msxb[j] = std::isnan(fr) ? msx[j] : 2.0 * fr * (1.0 - fr);
-            if (std::isfinite(vr) && vr > 0) msx[j] = msxb[j] = vr;   // the dosage variance itself (X: males 0/2)
-            // GCTA (Yang et al. 2012 eq. 13) inverts the SE of an ordinary regression; with score-test SEs (the null model's
-            // residual variance: effgwas, REGENIE, BOLT) it gives N (1 - R2_j), far too small for a SNP that explains much
-            // of the variance; --n-from-column takes the GWAS's N instead
-            Nd[j] = a.n_from_col ? s.n_o[j] : (Vp - msx[j] * b[j] * b[j]) / (msx[j] * se[j] * se[j]) + 1;
+            if (std::isfinite(vr) && vr > 0) msx[j] = msxb[j] = vr;
+        }
+        Vp = a.by_p ? median_gcta(ma.vp) : vp_from_null();
+        if (!(Vp > 0)) die("the phenotypic variance cannot be estimated from the summary statistics");
+        for (size_t j = 0; j < m; j++) {
+            Nd[j] = a.by_p ? (Vp - msx[j] * b[j] * b[j]) / (msx[j] * se[j] * se[j]) + 1 : s.n_o[j];
             DN[j] = msx[j] * Nd[j];
             if (!(Nd[j] > 0) || !(DN[j] > 0) || !(msxb[j] > 0) || !std::isfinite(DN[j])) { unusable[j] = 1; n_bad_nd++; }
         }
@@ -649,20 +679,32 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
     c.prepare(ma);
     const size_t m = s.size();
     log_section("Model");
-    log_row("Phenotypic variance", fmt_g(c.Vp, 6) + " (median over SNPs)");
+    log_row("Phenotypic variance", fmt_g(c.Vp, 6) + (a.by_p ? " (median of h (N SE^2 + N BETA^2 / (N - 1)) over SNPs)"
+                                                            : " (median of N h SE^2 over " + fmt_int(c.n_vp) + " SNPs with chi-square <= 2)"));
     if (c.gc > 0) log_row("Genomic control lambda", fmt_g(c.gc, 4) + (a.gc_val > 0 ? " (given)" : " (median chi-square / 0.455)"));
     size_t n_rf = 0, n_rv = 0;
     for (size_t j = 0; j < m; j++) {
         n_rf += !std::isnan(s.ref_freq[j]);
         n_rv += std::isfinite(s.ref_var[j]) && s.ref_var[j] > 0;
     }
-    string sv = n_rf == m ? "2p(1-p), p from the LD sample"
-                : n_rf == 0 ? "2p(1-p), p from the GWAS"
-                            : "2p(1-p), p from the LD sample for " + fmt_int((long long)n_rf) + " SNPs, else from the GWAS";
+    (void)n_rf;
+    size_t n_info = 0;
+    for (size_t j = 0; j < m; j++) n_info += std::isfinite(s.info[j]);
+    string sv;
     if (n_rv == m) sv = "dosage variance in the LD sample (allele2_var)";
-    else if (n_rv > 0) sv += "; dosage variance for " + fmt_int((long long)n_rv) + " SNPs";
+    else {
+        sv = "2p(1-p) of the GWAS's frequency";
+        if (!a.by_p && n_info > 0) sv += n_info == m ? " x INFO" : " x INFO for " + fmt_int((long long)n_info) + " SNPs";
+        if (n_rv > 0) sv += "; the LD sample's dosage variance for " + fmt_int((long long)n_rv) + " SNPs";
+    }
     log_row("SNP variances", sv);
-    log_row("Effective N", a.n_from_col ? "the N column (--n-from-column)" : "from each SNP's SE");
+    {
+        vector<double> nd;
+        for (size_t j = 0; j < m; j++) if (!c.unusable[j]) nd.push_back(c.Nd[j]);
+        const string med = nd.empty() ? "" : ", median " + fmt_int((long long)std::llround(median_gcta(nd)));
+        log_row("Effective N", (a.by_p ? "from each SNP's SE as an ordinary regression's, (Vp - h BETA^2) / (h SE^2) + 1"
+                                       : "the N column") + med);
+    }
     log_row("Effective N <= 0 (left out)", fmt_int(c.n_bad_nd));
     log_row("Conditional effects", a.exact ? "joint-model effects with exact SEs" : "SE as if unlinked to the selected SNPs (conservative; --gcta-compatible)");
     log_row("Residual variance", a.residual_ve ? "after the selected SNPs (--cojo-residual-ve)" : "phenotypic variance");

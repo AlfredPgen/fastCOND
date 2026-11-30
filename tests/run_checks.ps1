@@ -48,11 +48,10 @@ Check '--cojo-joint of the selected SNPs equals the selection''s .joint.tsv' (Sa
 $r = & $py -P "$g\tests\check_formulas.py" "$td\r600k" "$o\slct_g"
 $mx = [double](($r[0] -split 'bJ ')[1] -split ',')[0]
 Check 'joint bJ equals numpy (--gcta-compatible)' ($mx -lt 1e-5) "($($r[0]))"
-foreach ($opt in @(@('exact'), @('resve'), @('exact','resve'), @('exact','ncol'), @('exact','resve','ncol'))) {
+foreach ($opt in @(@('exact'), @('resve'), @('exact','resve'))) {
     $fl = @()
-    if (-not ($opt -contains 'exact')) { $fl += '--gcta-compatible' }   # the exact SE is the default
+    if (-not ($opt -contains 'exact')) { $fl += '--gcta-compatible' }   # fastCOND's model and the exact SE are the default
     if ($opt -contains 'resve') { $fl += '--cojo-residual-ve' }
-    if ($opt -contains 'ncol') { $fl += '--n-from-column' }
     $nm = 'opt_' + ($opt -join '_')
     Run $nm ($base + '--cojo-slct' + $fl)
     $r = & $py -P "$g\tests\check_options.py" "$td\r600k" "$o\$nm" @opt
@@ -96,4 +95,10 @@ $ma | Set-Content -Encoding ascii "$o\flip.ma"
 & $exe --cojo-file "$o\flip.ma" --ld "$td\r600k.ld" --ld-z "$td\r600k.z" --cojo-slct --ld-check --out "$o\flip" | Out-Null
 $rem = Get-Content "$o\flip.ldcheck.tsv" | Select-Object -Skip 1 | Where-Object { ($_ -split "`t")[7] -ne '0' } | ForEach-Object { ($_ -split "`t")[0] }
 Check 'LD check flags exactly the SNP with a flipped effect' (($rem -join ',') -eq $flip) "(flagged: $($rem -join ' '))"
+# 6. the SEs of different programs: ordinary-regression and score-test SEs of the same noise-free GWAS give the same
+#    selection and joint effects (and GCTA's formulas, for contrast, do not)
+foreach ($line in (& $py -P "$g\tests\check_se_types.py" "$td\r600k" $exe "$o\se_types")) {
+    $det = if ($line -match '(\(.*\))$') { $Matches[1] } else { '' }
+    Check ($line.Substring(6) -replace ' \(.*$', '') ($line.StartsWith('PASS')) $det
+}
 "{0} passed, {1} failed" -f $script:pass, $script:fail
