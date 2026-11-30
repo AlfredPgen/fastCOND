@@ -135,3 +135,17 @@ pairs = sum(1 for i in range(k) if lt and (lt[0][2 * i]["REMOVED_IN_ROUND"] != "
 kept_bad = sum(1 for r in lt[0] if r["REMOVED_IN_ROUND"] == "0" and r["P"] != "NA" and float(r["P"]) < 5e-8) if lt else -1
 check(rc == 0 and rem == k and pairs == k and kept_bad == 0, "the LD check removes until no SNP is below 5e-8 (300 rounds, one SNP per pair)",
       f"exit {rc}, removed {rem}, pairs with one removed {pairs}, kept below 5e-8 {kept_bad}")
+
+# 8. chromosome names: the Z file's "01" (a BGEN index padded to two digits, as CKB's) matches the GWAS's CHR "1", and
+#    the outputs keep the GWAS's "1"
+p, snp = region("chr0", [("A", .42, 20.0)], np.eye(1))
+zl = open(p + ".z").read().splitlines()
+with open(p + ".z", "w", newline="\n") as f:
+    f.write(zl[0] + "\n" + "".join(" ".join([q[0], "01"] + q[2:]) + "\n" for q in (l.split() for l in zl[1:])))
+rc, o = run(p, "chr0", "--cojo-slct")
+jt = table(o + ".joint.tsv")
+log = open(o + ".log").read() if os.path.exists(o + ".log") else ""
+pos = [l.split()[-1] for l in log.splitlines() if "Position differs" in l]
+check(rc == 0 and jt is not None and jt[0] and jt[0][0]["CHR"] == "1" and pos == ["0"],
+      "the Z file's chromosome 01 matches CHR 1, and the outputs keep CHR 1",
+      f"exit {rc}, position differs {pos}, joint CHR {jt[0][0]['CHR'] if jt and jt[0] else 'none'}")

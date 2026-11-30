@@ -16,7 +16,7 @@
 #include "cojo.hpp"
 
 #define TOOL_NAME "fastCOND"
-#define TOOL_VERSION "0.5.0"
+#define TOOL_VERSION "0.5.2"
 #define TOOL_TITLE "conditional and joint analysis of GWAS summary statistics with an LD matrix"
 
 static const char* HELP =

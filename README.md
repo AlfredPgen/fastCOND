@@ -2,23 +2,23 @@
 
 Conditional and joint analysis of GWAS summary statistics with an LD matrix. fastCOND finds the independent
 association signals of a region, their joint effects, and every SNP's effect conditional on them, with the model of
-GCTA-COJO (Yang et al. 2012). The LD comes from a precomputed matrix, as fastLD or LDstore v2 write it, instead of
-genotype files, and only the rows of the SNPs that enter the model are read.
+GCTA-COJO (Yang et al. 2012). It reads the LD from a precomputed matrix (fastLD's or LDstore v2's) instead of genotype
+files, and only the rows of the SNPs that enter the model.
 
-- **Fast and lean.** A 10-Mb region of 11,448 SNPs is analysed in 0.6 s with 28 MB of memory.
-- **Any GWAS program.** Summary statistics from ordinary regression (PLINK, LDAK), score tests and mixed models
-  (REGENIE, BOLT-LMM, SAIGE, fastGWA, effgwas) are used as they are.
-- **Exact conditional standard errors.** In simulation they are calibrated with in-sample LD, where GCTA's are
-  conservative.
-- **Per signal.** Every SNP conditioned on the other signals (for colocalisation and Mendelian randomisation),
-  credible sets, the variance explained, and a check of each SNP's z against the LD.
+- **Fast.** A 10-Mb region of 11,448 SNPs takes 0.6 s and 28 MB of memory.
+- **Any GWAS program.** Summary statistics from ordinary regression (PLINK, LDAK) and from score tests and mixed
+  models (REGENIE, BOLT-LMM, SAIGE, fastGWA, effgwas) go in as they are, and both kinds of SE give the same results.
+- **Exact conditional standard errors.** With in-sample LD they are calibrated in simulation; GCTA's are conservative.
+- **Per signal.** Every SNP's effect conditional on the other signals (the input for colocalisation and Mendelian
+  randomisation), a credible set, and the variance the signal explains. A separate check flags SNPs whose z
+  disagrees with the LD.
 
-A comparison with GCTA, with the formulas, is in [docs/fastCOND_vs_GCTA.pdf](docs/fastCOND_vs_GCTA.pdf).
+[docs/fastCOND_vs_GCTA.pdf](docs/fastCOND_vs_GCTA.pdf) compares fastCOND with GCTA and gives the formulas.
 
 ## Install
 
-The [releases](https://github.com/AlfredPgen/fastCOND/releases) carry `fastCOND_linux_x86_64`, a static binary for
-x86-64 Linux built and checked by the repository's workflow (`chmod +x` it). To build from source:
+Each [release](https://github.com/AlfredPgen/fastCOND/releases) has `fastCOND_linux_x86_64`, a static binary for
+x86-64 Linux that the repository's workflow builds and tests; make it executable with `chmod +x`. To build from source:
 
     make                      # Linux: g++ with C++17 and OpenMP
     make CC=gcc CXX=g++       # Windows: from the bash of Rtools 4.4
@@ -28,37 +28,40 @@ and libdeflate 1.22 are included in `third_party/`.
 
 ## Quick start
 
-With LD computed by fastLD 1.2.0 or later from the GWAS's own people (name the LD file `.ld.gz` for gzipped output):
+With LD that fastLD 1.2.0 or later computed from the GWAS's own people (an LD file named `.ld.gz` is written gzipped):
 
     fastLD --write-text --write-freq --in-files MASTER     # REGION.ld.gz; REGION.ld.gz.freq with frequencies and info
     fastCOND --cojo-file SUMSTATS --ld REGION.ld.gz --ld-z REGION.z --ld-freq REGION.ld.gz.freq \
              --cojo-slct --cojo-residual-ve --cojo-signal-cond --cojo-cs --out OUT
 
-Each run analyses one region. The summary statistics may hold any SNPs; those outside the matrix are ignored.
+Each run analyses one region. The summary statistics may hold other SNPs too; fastCOND ignores those not in the matrix.
 
 ## Inputs
 
-**Summary statistics** (`--cojo-file`) have one SNP per line and a header. Columns are found by name, in either
+**Summary statistics** (`--cojo-file`): one SNP per line, with a header. fastCOND finds the columns by name, in either
 convention:
 
     SNP EA REF EA_FREQ BETA SE P N        (effgwas; CHR and BP are used when present)
     SNP A1 A2 freq b se p N               (GCTA's .ma)
 
-EA (A1) is the effect allele, EA_FREQ its frequency and BETA its effect. An `INFO` column is used when present. Lines
-with BETA, SE or P missing, or SE 0, are skipped, and an N below 10 stops the run.
+EA (A1) is the effect allele, EA_FREQ its frequency and BETA its effect. An `INFO` column, when present, scales the
+SNP's variance where there is no `--ld-freq` (see [The model](#the-model)). Lines with BETA, SE or P missing, or SE 0,
+are skipped, and an N below 10 stops the run.
 
-**LD matrix** (`--ld`): fastLD's text matrix, plain or gzipped (one gzip member per row, as fastLD writes it), with
-`--ld-z`, the Z file fastLD was given (`rsid chromosome position allele1 allele2`, in the matrix's row order); or a
-BCOR file, which carries its own SNP list. The sign of r refers to allele2. Each SNP is matched to its row by name and
-both alleles, and by position when the summary statistics have CHR and BP. The sign of r is flipped where the effect
-allele is allele1. A SNP whose LD is NA (fastLD: monomorphic or missing in the LD sample) is never selected or
-conditioned on.
+**LD matrix** (`--ld`): fastLD's text matrix, plain or gzipped, with `--ld-z`, the Z file fastLD was given
+(`rsid chromosome position allele1 allele2`, in the matrix's row order); or a BCOR file, which carries its own SNP
+list. fastLD writes each row of a gzipped matrix as its own gzip member, and fastCOND decompresses only the rows it
+needs; a matrix gzipped as one member is decompressed whole. The sign of r refers to allele2, and fastCOND flips it
+where the effect allele is allele1. Each SNP is matched to its row by name and both alleles, and by position when the
+summary statistics have CHR and BP. Chromosome names are compared without a leading `chr` or leading zeros, so `chr9`,
+`09` and `9` match, as do 23 and X; the outputs keep the summary statistics' CHR. A SNP whose LD is NA (fastLD: monomorphic or missing in
+the LD sample) is never selected or conditioned on.
 
-**LD sample frequencies** (`--ld-freq`): the file of `fastLD --write-freq` (`rsid allele1 allele2 allele2_freq
+**LD sample frequencies** (`--ld-freq`): the file `fastLD --write-freq` writes (`rsid allele1 allele2 allele2_freq
 allele2_var info`, from the same people and sums as the LD). SNPs whose frequency differs from the GWAS's by more than
 `--diff-freq` (0.2) are dropped, and so are SNPs monomorphic in the LD sample. `allele2_var`, the dosage variance, is
-each SNP's variance in the model (chromosome X with males coded 0/2 included). `info`, IMPUTE's info score of the LD
-sample (fastLD 1.2.0 or later), is reported as `INFO_LD` in every output.
+each SNP's variance in the model; on chromosome X, with males coded 0/2, it is the right variance where $`2f(1-f)`$ is
+not. `info`, IMPUTE's info score in the LD sample (fastLD 1.2.0 or later), is reported as `INFO_LD` in every output.
 
 ## Analyses and options
 
@@ -126,7 +129,7 @@ The columns that are not the GWAS's own:
 | `CS_SIZE CS_TOP_SNP CS_TOP_PP CS_TOP_INFO_LD` | the signal's credible set: its SNPs, and the one with the largest posterior probability, with its info score. `CS_TOP_SNP` can differ from `SNP`: the selection conditions on the SNPs selected before it and skips SNPs whose $`R^2`$ with them exceeds `--cojo-collinear`, while the set conditions on all other signals and has no such cut-off. The log names a top SNP that the cut-off keeps out of the joint model |
 | `SNP_IN_CS` | 1 when the signal SNP is in its own credible set |
 | `MAX_R2_CS` | the largest $`r^2`$ between a SNP of this signal's credible set and a SNP of another signal's set (this and the two `R2_..._SIGNAL` columns use the LD matrix's r as it is, without `--ld-ridge`) |
-| `MAX_R2_CS_SIGNAL` | that other signal. A high value says that two signals may be one |
+| `MAX_R2_CS_SIGNAL` | that other signal. A high value means the two signals may be one |
 | `BETA SE Z P` (`OUT.signalK.tsv`) | each SNP's effect conditional on all signals except K: the joint-model effect beside them, with its exact SE (no collinearity cut-off: a SNP is `NA` only when the other signals explain all of its variance) |
 | `PP CUM_PP` | each SNP's posterior probability of being signal K's variant, and the cumulative sum down the set |
 | `R2_WITH_SIGNAL` | $`r^2`$ between the SNP and the signal SNP |
@@ -208,8 +211,7 @@ the GWAS. A strong signal that its neighbours tag poorly can be flagged too.
 `--gcta-compatible` gives GCTA's rules in the first four rows that differ: sample size and $`V_p`$ from the SE, the next
 SNP by p, and the conditional SE of an unlinked SNP.
 
-These faults of GCTA 1.94.1 were found by reading its source (`main/joint_meta.cpp`), and fastCOND does not have
-them:
+GCTA 1.94.1's source (`main/joint_meta.cpp`) has these faults, which fastCOND does not:
 - **`--cojo-backward` uses a stale inverse.** Removing a SNP refreshes the inverse matrices only once the conditional
   matrices exist. Backward-only selection never builds them, so every later joint fit uses an inverse of the wrong
   size.
@@ -240,11 +242,11 @@ A simulated 10-Mb region of 11,448 SNPs (20,000 people), 23 SNPs selected, 24 ro
 
 ## Simulation
 
-Forty 2-Mb regions of simulated genotypes, each with 2 to 6 causal SNPs (4.1 on average, some pairs in moderate LD)
-explaining 3% of the variance; the GWAS on 10,000 people; the LD from the same people (in sample) or from 10,000
-others (reference panel). A causal SNP counts as found when a selected SNP has $`r^2 \ge 0.8`$ with it, and a selected
-SNP as false when its $`r^2`$ with every causal SNP is below 0.5. Calibration conditions on the true causal SNPs and
-takes the SNPs then null.
+The simulation has forty 2-Mb regions of simulated genotypes, each with 2 to 6 causal SNPs (4.1 on average, some pairs
+in moderate LD) that explain 3% of the variance. The GWAS has 10,000 people, and the LD comes from the same people (in
+sample) or from 10,000 others (reference panel). A causal SNP counts as found when a selected SNP has $`r^2 \ge 0.8`$
+with it, and a selected SNP as false when its $`r^2`$ with every causal SNP is below 0.5. Calibration conditions on the
+true causal SNPs and tests the SNPs that are then null.
 
 | LD | Conditional SE | Causal found | False signals | Mean null $`\chi^2`$ | Null P < 0.05 |
 |---|---|---|---|---|---|
@@ -269,7 +271,8 @@ the repository's workflow runs `tests/ci_check.py` on every build:
 - conditioning on the selected SNPs, and their joint analysis, reproduce the selection's own files;
 - the frequency check drops exactly the SNPs given wrong frequencies, a SNP without LD is never selected, and the LD
   check flags exactly a planted allele flip and nothing on clean data;
-- every output's `INFO_LD` equals the info score of the `--ld-freq` file.
+- every output's `INFO_LD` equals the info score of the `--ld-freq` file;
+- a Z file's chromosome `01` matches the summary statistics' `1`, and the outputs keep `1`.
 
 `tests/sim_options.py` is the simulation above.
 

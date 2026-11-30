@@ -238,10 +238,17 @@ long long read_ld_freq(const string& path, LdInfo& ld) {
     return n;
 }
 
-static string chrom_norm(string c) {   // "chr1" = "1", "chrX" = "X" = "23"
+// chromosome names as fastLD reads them: "chr9" = "09" = "9" (CKB's BGEN indexes pad to two digits); PLINK's 23-26 are
+// X, Y, XY and MT
+static string chrom_norm(string c) {
     if (c.size() > 3 && (c.compare(0, 3, "chr") == 0 || c.compare(0, 3, "CHR") == 0)) c = c.substr(3);
-    c = upper(c);
-    if (c == "23") c = "X";
+    size_t z = 0;
+    while (z + 1 < c.size() && c[z] == '0') z++;
+    c = upper(c.substr(z));
+    if (c == "23") return "X";
+    if (c == "24") return "Y";
+    if (c == "25") return "XY";
+    if (c == "26" || c == "M") return "MT";
     return c;
 }
 
@@ -288,7 +295,8 @@ Snps match_snps(const MaFile& ma, const LdInfo& ld, const string& out, double di
         s.lidx.push_back((int)l);
         s.sign.push_back(r.a1 == q.a2 ? 1 : -1);
         mc.flipped += r.a1 == q.a1;
-        s.id.push_back(q.id); s.chr.push_back(q.chr); s.bp.push_back(q.bp); s.refA.push_back(r.a1); s.other.push_back(r.a1 == q.a2 ? q.a1 : q.a2);
+        s.id.push_back(q.id); s.chr.push_back(ma.has_pos ? r.chr : q.chr); s.bp.push_back(q.bp);   // CHR: the GWAS's own name
+        s.refA.push_back(r.a1); s.other.push_back(r.a1 == q.a2 ? q.a1 : q.a2);
         s.freq.push_back(r.freq); s.b.push_back(r.b); s.se.push_back(r.se); s.n_o.push_back(r.n); s.info.push_back(r.info);
         s.ref_freq.push_back(fref);
         s.ref_var.push_back(l < ld.var2.size() ? ld.var2[l] : std::nan(""));

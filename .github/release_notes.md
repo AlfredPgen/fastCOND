@@ -4,6 +4,12 @@ from a matrix that fastLD or LDstore v2 writes).
 **Install:** download `fastCOND_linux_x86_64` and run `chmod +x fastCOND_linux_x86_64`. A static binary for x86-64
 Linux, with no dependencies.
 
+**New in 0.5.2**
+- Fixed: a Z file whose chromosome names have leading zeros (`09`, as LDstore and fastLD need for a BGEN index that
+  pads them) did not match summary statistics with `9`, so every SNP was dropped as "Position differs". Chromosome
+  names are now compared without a leading `chr` or leading zeros (23, 24, 25 and 26 read as X, Y, XY and MT), and
+  the outputs keep the summary statistics' own CHR.
+
 **New in 0.5.0**
 - `INFO_LD`, each SNP's info score in the LD sample (the `info` column that fastLD 1.2.0 `--write-freq` writes), in
   every output: `.joint.tsv`, `.cond.tsv`, `.given.tsv`, `.signals.tsv` (also `CS_TOP_INFO_LD`), `.signalK.tsv` and
