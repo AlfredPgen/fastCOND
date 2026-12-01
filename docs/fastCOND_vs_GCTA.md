@@ -1,7 +1,7 @@
 ---
 title: "fastCOND and GCTA-COJO"
 subtitle: "Where they differ, and where fastCOND is faster"
-date: "30 November 2026 (fastCOND 0.6.0, GCTA 1.94.1)"
+date: "1 December 2026 (fastCOND 0.6.1, GCTA 1.94.1)"
 ---
 
 # Summary
@@ -53,7 +53,7 @@ tab-separated files with effgwas's column names: `.joint.tsv`, `.cond.tsv`, `.jo
 
 # Where they differ
 
-| | GCTA 1.94.1 | fastCOND 0.6.0 |
+| | GCTA 1.94.1 | fastCOND 0.6.1 |
 |---|---|---|
 | LD | Computed from the reference genotypes (PLINK files), held in memory: for each added SNP, its covariance with every SNP within the window | Read from an LD matrix: fastLD's text matrix (plain, or gzip with one member per row) with its Z file, or BCOR; only the rows of selected SNPs |
 | Row order and alleles | SNP names; the effect allele checked against the `.bim` | The Z file gives the matrix's row order and the alleles that r refers to; both alleles must match, and the position when the summary statistics have it; a name twice in the Z file stops the run |
@@ -96,19 +96,21 @@ $k$ the SNPs selected so far.
 | In all, $K$ SNPs selected | Time $O(Knm + mK^3)$ | Time $O(mK^2)$ |
 | Memory | The genotypes, $nm/4$ bytes, and the LD of the selected SNPs | The rows of the selected SNPs, $8Km$ bytes, and the reader's index |
 
-**fastCOND on this PC.** A simulated 10-Mb region of 11,448 SNPs (20,000 people), 23 SNPs selected, one thread, the
-second of two runs:
+**fastCOND on this PC.** Simulated loci (20,000 people) with the selection, the per-signal datasets, the credible sets
+and the plot, one thread, the second of two runs:
 
-| LD input | Run time | Peak memory |
-|---|---|---|
-| Text matrix, 1.39 GB (rows indexed, 23 parsed) | 0.63 s | 28 MB |
-| fastLD gzip, 464 MB (one member per row; 23 decompressed) | 1.68 s | 77 MB |
-| BCOR, 250 MB, rows read when needed | 1.06 s | 25 MB |
-| BCOR held in memory (`--ld-in-memory`) | 0.21 s | 275 MB |
-| Text matrix, GCTA's matrix steps (`--algo gcta`) | 0.73 s | 28 MB |
+| LD input | SNPs | Signals | Run time | Peak memory |
+|---|---|---|---|---|
+| BCOR, 679 MB, rows read when needed | 18,864 | 7 | 0.28 s | 24 MB |
+| fastLD gzip, 1.2 GB (one member per row) | 18,864 | 7 | 0.70 s | 25 MB |
+| Text matrix, 3.8 GB (rows indexed) | 18,864 | 7 | 1.8 s | 32 MB |
+| BCOR held in memory (`--ld-in-memory`) | 18,864 | 7 | 0.52 s | 701 MB |
+| BCOR, GCTA's matrix steps (`--algo gcta`) | 18,864 | 7 | 0.37 s | 22 MB |
+| BCOR, 2.8 GB, rows read when needed | 38,186 | 11 | 0.9 s | 43 MB |
 
-With 23 SNPs selected, the matrix steps cost little in either form. The text run's time is mostly the indexing of the
-matrix file (0.52 s). Each input selects the same 23 SNPs, and GCTA's matrix steps give byte-identical files.
+With so few SNPs selected, the matrix steps cost little in either form, and GCTA's give byte-identical files. The
+text run's time is mostly the pass over the matrix file that finds its rows (1.6 s). The per-signal datasets and the
+credible sets come from the full joint model by leaving one signal out at a time, $O(mK^2)$ for all signals.
 
 **GCTA's time and memory** on the same regions, from the PLINK files of the same people, come from the cluster run.
 

@@ -5,7 +5,8 @@ association signals of a region, their joint effects, and every SNP's effect con
 GCTA-COJO (Yang et al. 2012). It reads the LD from a precomputed matrix (fastLD's or LDstore v2's) instead of genotype
 files, and only the rows of the SNPs that enter the model.
 
-- **Fast.** A 10-Mb region of 11,448 SNPs takes 0.6 s and 28 MB of memory.
+- **Fast.** A region of 18,864 SNPs with seven signals takes 0.3 s and 24 MB of memory, per-signal datasets, credible
+  sets and plot included.
 - **Any GWAS program.** Summary statistics from ordinary regression (PLINK, LDAK) and from score tests and mixed
   models (REGENIE, BOLT-LMM, SAIGE, fastGWA, effgwas) go in as they are, and both kinds of SE give the same results.
 - **Exact conditional standard errors.** With in-sample LD they are calibrated in simulation; GCTA's are conservative.
@@ -34,7 +35,8 @@ With LD that fastLD 1.2.0 or later computed from the GWAS's own people (an LD fi
     fastCOND --cojo-file SUMSTATS --ld REGION.ld.gz --ld-z REGION.z --ld-freq REGION.ld.gz.freq \
              --cojo-slct --cojo-residual-ve --cojo-signal-cond --cojo-cs --plot --out OUT
 
-Each run analyses one region. The summary statistics may hold other SNPs too; fastCOND ignores those not in the matrix.
+Each run analyses one region. The summary statistics may be a genome-wide file, plain or gzipped: fastCOND keeps only
+the SNPs of the matrix, and 8 million lines take half a second.
 
 `--plot` on the simulated test region of `tests/` (three signals): the GWAS, the results conditional on the signals,
 and the credible sets.
@@ -51,13 +53,16 @@ convention:
 
 EA (A1) is the effect allele, EA_FREQ its frequency and BETA its effect. fastCOND tests BETA against SE; a P column
 that comes from another test (effgwas's weighted score test, for example) is not used. An `INFO` column, when present,
-scales the SNP's variance where there is no `--ld-freq` (see [The model](#the-model)). Lines with BETA, SE or P
-missing, or SE 0, are skipped, and an N below 10 stops the run.
+scales the SNP's variance where there is no `--ld-freq` (see [The model](#the-model)). A line of a SNP in the matrix is
+skipped when EA_FREQ, BETA, SE or N is not a number, SE is 0 or P is missing, and an N below 10 stops the run. The log
+counts these lines, the lines of SNPs that are not in the matrix, and repeated SNPs (the first line is kept).
 
 **LD matrix** (`--ld`): fastLD's text matrix, plain or gzipped, with `--ld-z`, the Z file fastLD was given
 (`rsid chromosome position allele1 allele2`, in the matrix's row order); or a BCOR file, which carries its own SNP
 list. fastLD writes each row of a gzipped matrix as its own gzip member, and fastCOND decompresses only the rows it
-needs; a matrix gzipped as one member is decompressed whole. The sign of r refers to allele2, and fastCOND flips it
+needs; a matrix gzipped as one member is decompressed whole. From a BCOR file it reads the rows of the SNPs that enter
+the model and, for the credible sets, the values between their SNPs. A BCOR file that is cut short, and a text matrix
+whose rows do not have 1 on the diagonal, stop the run. The sign of r refers to allele2, and fastCOND flips it
 where the effect allele is allele1. Each SNP is matched to its row by name and both alleles, and by position when the
 summary statistics have CHR and BP. Chromosome names are compared without a leading `chr` or leading zeros, so `chr9`,
 `09` and `9` match, as do 23 and X; the outputs keep the summary statistics' CHR. A SNP whose LD is NA (fastLD: monomorphic or missing in
@@ -109,6 +114,9 @@ matching, the model, each step of the selection, the results as tables, the outp
 memory. With `--cojo-gc` every P column is named with `_GC` (`P_GC`, `P_J_GC`, `P_C_GC`), and the per-signal files'
 Z is `Z_GC`, the z divided by $`\sqrt{\lambda}`$.
 
+A run first removes the result files that an earlier run left under the same prefix, so every file of a prefix
+belongs to its last run. Each file is written under a temporary name and renamed when it is complete.
+
 | File | Columns |
 |---|---|
 | `OUT.joint.tsv` | `SNP CHR BP EA REF EA_FREQ N_EFF BETA SE P EA_FREQ_LD INFO_LD BETA_J SE_J P_J R_NEXT` |
@@ -140,7 +148,7 @@ The columns that are not the GWAS's own:
 | `MAX_R2_CS` | the largest $`r^2`$ between a SNP of this signal's credible set and a SNP of another signal's set (this and the two `R2_..._SIGNAL` columns use the LD matrix's r as it is, without `--ld-ridge`) |
 | `MAX_R2_CS_SIGNAL` | that other signal. A high value means the two signals may be one |
 | `BETA SE Z P` (`OUT.signalK.tsv`) | each SNP's effect conditional on all signals except K: the joint-model effect beside them, with its exact SE (no collinearity cut-off: a SNP is `NA` only when the other signals explain all of its variance) |
-| `PP CUM_PP` | each SNP's posterior probability of being signal K's variant (among the SNPs in LD with its signal SNP, `--cs-min-r2`), and the cumulative sum down the set |
+| `PP CUM_PP` | each SNP's posterior probability of being signal K's variant (among the SNPs in LD with its signal SNP, `--cs-min-r2`), and the cumulative sum down the set. SNPs with the same probability are listed with the signal SNP first, then in the matrix's order |
 | `R2_WITH_SIGNAL` | $`r^2`$ between the SNP and the signal SNP |
 | `PARTIAL_R2_WITH_SIGNAL` | their $`r^2`$ given the other signals (the partial correlation, with the other signal SNPs regressed out of both). The credible set comes from the signal's conditional dataset, in which the other signals are held fixed, and this is the LD that counts there. A SNP with a low `R2_WITH_SIGNAL` can carry the same conditional association through the haplotypes of the other signals, and a close proxy can carry less of it |
 | `Z Z_PREDICTED T P REMOVED_IN_ROUND` (`OUT.ldcheck.tsv`) | the SNP's z under the model, the z that the other SNPs and the LD predict, the test of the difference (from the round in which the LD check removed the SNP, or the last round if it stayed), and that round (0: kept) |
@@ -251,14 +259,24 @@ The cost of each selected SNP, with $`n`$ reference people, $`m`$ SNPs in the re
 | Conditional statistics of all candidates | $`O(mk^2)`$ | one new row of $`U = L^{-1}Z`$, then each candidate from running sums: $`O(mk)`$ |
 | Memory | the genotypes, $`nm/4`$ bytes | per selected SNP its LD row and its rows of $`U`$: about $`24m`$ bytes |
 
-A simulated 10-Mb region of 11,448 SNPs (20,000 people), 23 SNPs selected, 24 rows read, one thread:
+The per-signal datasets and the credible sets come from the full joint model by leaving one signal out at a time,
+$`O(mk^2)`$ for all $`k`$ signals together. The LD between two credible sets is read pair by pair, without the rows of
+their SNPs.
 
-| LD input | Run time | Peak memory |
-|---|---|---|
-| text matrix, 1.35 GB | 0.62 s | 28 MB |
-| gzipped text, one member per row, 464 MB | 1.69 s | 77 MB |
-| BCOR, 250 MB, rows read when needed | 1.08 s | 25 MB |
-| BCOR held in memory (`--ld-in-memory`) | 0.20 s | 275 MB |
+Simulated loci (20,000 people; `tests/make_perf_loci.py`, timed by `tests/perf_inputs.ps1`) with `--cojo-slct
+--cojo-residual-ve --cojo-signal-cond --cojo-cs --plot`, one thread, the LD file in the system's file cache:
+
+| LD input | SNPs | Signals | Run time | Peak memory |
+|---|---|---|---|---|
+| BCOR, 679 MB, rows read when needed | 18,864 | 7 | 0.28 s | 24 MB |
+| gzipped text, one member per row, 1.2 GB | 18,864 | 7 | 0.70 s | 25 MB |
+| text matrix, 3.8 GB | 18,864 | 7 | 1.8 s | 32 MB |
+| BCOR held in memory (`--ld-in-memory`) | 18,864 | 7 | 0.52 s | 701 MB |
+| BCOR, 2.8 GB, rows read when needed | 38,186 | 11 | 0.9 s | 43 MB |
+
+A text matrix is read through once to find its rows, which is most of its time. A row of a BCOR file is one value from
+each earlier SNP's column, read by eight threads: with nothing in the file cache, a row of the 38,186-SNP locus takes
+about 0.1 s.
 
 ## Simulation
 
@@ -296,7 +314,14 @@ the repository's workflow runs `tests/ci_check.py` on every build:
 - a lone signal's joint result equals its marginal one to the printed digits, with and without `--cojo-residual-ve`,
   also when every SNP's SE carries its own covariate adjustment, and SNPs unlinked to it keep their marginal results;
 - `--plot` writes an SVG with the three panels and a valid PNG;
-- a credible set leaves out a strong SNP in no LD with its signal SNP, and takes it in with `--cs-min-r2 0`.
+- a credible set leaves out a strong SNP in no LD with its signal SNP, and takes it in with `--cs-min-r2 0`;
+- plain, gzipped (one member, or many members that end in the middle of lines) and genome-wide summary statistics
+  give the same files, and lines whose values are not numbers count as missing;
+- a run removes the result files an earlier run left under its prefix and leaves no temporary file;
+- a wrong value or option combination on the command line stops the run, and so do a BCOR file that is cut short or
+  has a damaged header and a text matrix without 1 on a row's diagonal;
+- a SNP in two credible sets gives them a largest $`r^2`$ of 1, and among SNPs with the same posterior probability
+  the signal SNP comes first.
 
 `tests/sim_options.py` is the simulation above.
 

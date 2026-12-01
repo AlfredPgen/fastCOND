@@ -4,6 +4,26 @@ from a matrix that fastLD or LDstore v2 writes).
 **Install:** download `fastCOND_linux_x86_64` and run `chmod +x fastCOND_linux_x86_64`. A static binary for x86-64
 Linux, with no dependencies.
 
+**New in 0.6.1** (the same results as 0.6.0, faster and with more checks)
+- Faster with less memory. Simulated loci, one thread, selection with per-signal datasets, credible sets and plot:
+  18,864 SNPs from BCOR 1.25 s to 0.28 s, from gzipped text 5.3 s to 0.7 s (82 MB to 25 MB); 38,186 SNPs from BCOR
+  10.6 s to 0.9 s (80 MB to 43 MB). A candidate refused as collinear no longer costs a row of the LD file, the LD
+  between credible sets is read pair by pair, the per-signal datasets come from the full joint model by leaving one
+  signal out, the members of a gzipped matrix are found by their headers, and a BCOR row is read by eight threads.
+- Summary statistics: a genome-wide file is read in a stream and only the SNPs of the LD matrix are kept (8 million
+  lines: 10 s and 2.3 GB before, 0.4 s and 7 MB now). Fixed: a file gzipped in many members (bgzip) took hours, and a
+  byte-order mark at the start of the file stopped the run.
+- A line whose EA_FREQ, BETA, SE or N is not a number is skipped and counted; before, a BETA or EA_FREQ that was not a
+  number was read as 0.
+- A run removes the result files an earlier run left under its prefix (a run that selects nothing left the old
+  tables in place), and writes each file under a temporary name until it is complete. A failed write stops the run.
+- The command line is checked: a value that is not a number, `--cojo-wind 0`, `--extract` with a stepwise selection,
+  and `--cojo-cs` or `--cojo-signal-cond` with `--cojo-cond` stop the run with a message.
+- A BCOR file that is cut short or has a damaged header is refused when opened (a damaged header crashed), and a text
+  matrix without 1 on a row's diagonal stops the run. Running out of memory ends with a message.
+- Credible sets: SNPs with the same posterior probability are listed with the signal SNP first, then in the matrix's
+  order (the order was unspecified).
+
 **New in 0.6.0**
 - Each SNP's information now comes from its own SE: Vp / SE^2 for a score test's SE (REGENIE, BOLT-LMM, SAIGE,
   fastGWA, effgwas), Vp / (SE^2 + BETA^2 / (N - 2)) for an ordinary regression's (PLINK, LDAK). fastCOND reads the kind

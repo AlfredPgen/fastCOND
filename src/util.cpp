@@ -2,12 +2,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <omp.h>
-#include <sstream>
-#include <sys/stat.h>
 #ifdef _WIN32
 #include <windows.h>
 #include <psapi.h>
@@ -28,7 +28,7 @@ void log_open(const string& path) {
 }
 void log_line(const string& s_) {
     string s = s_;
-    while (!s.empty() && s.back() == ' ') s.pop_back();   // table rows with empty last columns
+    while (!s.empty() && s.back() == ' ') s.pop_back();
     fputs(s.c_str(), stdout);
     fputc('\n', stdout);
     fflush(stdout);
@@ -46,6 +46,7 @@ void warn(const string& s) {
     g_warnings++;
     log_line("WARNING: " + s);
 }
+// Prints the error and the log's last line, then ends the run with exit code 1.
 void die(const string& s) {
     log_line();
     log_line("ERROR: " + s);
@@ -90,15 +91,18 @@ const char* STAGE_NAMES[ST_N] = {"Read summary statistics", "Read the LD SNP lis
                                  "Joint analysis", "Per-signal analyses", "LD check", "Write outputs"};
 double g_stage_time[ST_N] = {0};
 double g_stage_rise[ST_N] = {0};
-static Tic* g_top = nullptr;   // the innermost running stage (stages are timed outside parallel regions only)
+// The innermost running stage: stages are timed outside parallel regions only.
+static Tic* g_top = nullptr;
+// Starts a stage and pauses the stage it is nested in.
 Tic::Tic(Stage k_) : k(k_), t0(Clock::now()) {
     if (omp_in_parallel()) return;
     active = true;
     peak0 = peak_mem_gb();
     parent = g_top;
-    if (parent) parent->acc += std::chrono::duration<double>(t0 - parent->t0).count();   // the parent pauses
+    if (parent) parent->acc += std::chrono::duration<double>(t0 - parent->t0).count();
     g_top = this;
 }
+// Ends a stage: adds its time, and its memory rise without that of nested stages.
 Tic::~Tic() {
     if (!active) return;
     const Clock::time_point t = Clock::now();
@@ -107,7 +111,7 @@ Tic::~Tic() {
     const double rise = std::max(0.0, peak_mem_gb() - peak0);
     g_stage_rise[k] += std::max(0.0, rise - child_rise);
     g_top = parent;
-    if (parent) { parent->t0 = t; parent->child_rise += rise; }   // the parent resumes
+    if (parent) { parent->t0 = t; parent->child_rise += rise; }
 }
 
 double peak_mem_gb() {
@@ -118,7 +122,7 @@ double peak_mem_gb() {
 #else
     struct rusage r;
     getrusage(RUSAGE_SELF, &r);
-    return (double)r.ru_maxrss / 1048576.0;   // KB
+    return (double)r.ru_maxrss / 1048576.0;
 #endif
 }
 
@@ -157,29 +161,39 @@ string fmt_bytes(double b) {
     else snprintf(o, sizeof o, "%.1f KB", b / 1024.0);
     return o;
 }
-string gcta_num(double v) {   // a stream's default output of a double is printf's %g (6 significant digits)
-    char b[32];
-    snprintf(b, sizeof b, "%g", v);
-    return b;
+string gcta_num(double v) {
+    char b[40];
+    return string(b, std::to_chars(b, b + sizeof b, v, std::chars_format::general, 6).ptr);
 }
-vector<string> split_ws(const string& s) {   // spaces, tabs and line ends (a line from fgets keeps its '\n')
-    vector<string> o;
-    auto ws = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
-    size_t i = 0;
-    while (i < s.size()) {
-        while (i < s.size() && ws(s[i])) i++;
-        size_t j = i;
-        while (j < s.size() && !ws(s[j])) j++;
-        if (j > i) o.push_back(s.substr(i, j - i));
-        i = j;
-    }
-    return o;
+bool to_double(const char* p, const char* q, double& v) {
+    const size_t n = (size_t)(q - p);
+    if (n == 0) return false;
+    char b[64];
+    string big;
+    const char* s = b;
+    if (n < sizeof b) { memcpy(b, p, n); b[n] = 0; }
+    else { big.assign(p, n); s = big.c_str(); }
+    char* e = nullptr;
+    v = strtod(s, &e);
+    return e == s + n;
 }
 string upper(string s) {
     for (auto& c : s) c = (char)toupper((unsigned char)c);
     return s;
 }
-bool file_exists(const string& p) {
-    struct stat st;
-    return stat(p.c_str(), &st) == 0;
+void write_file(const string& path, const void* data, size_t n) {
+    const string tmp = path + ".tmp";
+    FILE* f = fopen(tmp.c_str(), "wb");
+    if (!f) die("cannot write " + path);
+    const bool written = n == 0 || fwrite(data, 1, n, f) == n;
+    bool done = fclose(f) == 0 && written;
+#ifdef _WIN32
+    done = done && MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+    done = done && rename(tmp.c_str(), path.c_str()) == 0;
+#endif
+    if (!done) {
+        remove(tmp.c_str());
+        die("cannot write " + path + " (disk full?)");
+    }
 }

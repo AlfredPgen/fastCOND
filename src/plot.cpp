@@ -1,8 +1,4 @@
-// fastCOND --plot (see plot.hpp). One layout, drawn on an SVG or a PNG canvas, in points (1/72 inch). The style is that
-// of the user's locus plots (locus_plot.R): r^2 bins of 0.2 in five colours, grey without LD, the signal SNPs as
-// purple diamonds, dots with a thin black border, the p cut-off as a dashed grey line, L-shaped axes, no grid, the
-// legend inside the panel, panel names only. The PNG is drawn with anti-aliasing at 150 dpi, its text from the
-// glyphs of DejaVu Sans (font_data.hpp).
+// One layout drawn on an SVG or a PNG canvas, in points, with the PNG's text from the DejaVu Sans glyphs of font_data.hpp.
 #include "plot.hpp"
 
 #include <algorithm>
@@ -24,23 +20,26 @@ double neglog10p_chi2(double chi2) {
         const double p = std::erfc(std::sqrt(0.5 * chi2));
         if (p > 0) return -std::log10(p);
     }
-    // erfc(x) ~ exp(-x^2) / (x sqrt(pi)) (1 - 1 / (2 x^2) + 3 / (4 x^4))
+    // Beyond the range of erfc, its asymptotic series.
     const double x = std::sqrt(0.5 * chi2), x2 = x * x;
     const double lnp = -x2 - std::log(x) - 0.5 * std::log(3.14159265358979323846) + std::log(1 - 0.5 / x2 + 0.75 / (x2 * x2));
     return -lnp / std::log(10.0);
 }
 
 namespace {
-const double PNG_SCALE = 150.0 / 72.0;   // PNG pixels per point
-const uint32_t LD_COL[5] = {0x357EBD, 0x46B8DA, 0x5CB85C, 0xEEA236, 0xD43F3A};   // r^2 0-0.2, ..., 0.8-1
+// PNG pixels per point, at 150 dpi.
+const double PNG_SCALE = 150.0 / 72.0;
+const uint32_t LD_COL[5] = {0x357EBD, 0x46B8DA, 0x5CB85C, 0xEEA236, 0xD43F3A};
 const uint32_t NA_COL = 0xBFBFBF, SIG_COL = 0x9632B8, GREY = 0x7F7F7F, BLACK = 0x000000;
-const uint32_t SET_COL[6] = {0x9632B8, 0xEEA236, 0x5CB85C, 0x357EBD, 0xD43F3A, 0x46B8DA};   // credible sets 1, 2, ...
+const uint32_t SET_COL[6] = {0x9632B8, 0xEEA236, 0x5CB85C, 0x357EBD, 0xD43F3A, 0x46B8DA};
 
 enum Face { REG = 0, BOLD = 1, OBL = 2, SMALL = 3 };
-struct Run { string t; int face; double dy; };   // a piece of text; dy shifts its baseline (points, + down)
+// A piece of text with its face and a baseline shift in points (down is positive).
+struct Run { string t; int face; double dy; };
 double face_pt(int f) { return font_data::face_px[f] / PNG_SCALE; }
 
-vector<uint32_t> codepoints(const string& s) {   // UTF-8
+// Decodes UTF-8.
+vector<uint32_t> codepoints(const string& s) {
     vector<uint32_t> o;
     for (size_t i = 0; i < s.size();) {
         const unsigned char c = (unsigned char)s[i];
@@ -54,6 +53,7 @@ vector<uint32_t> codepoints(const string& s) {   // UTF-8
     return o;
 }
 
+// The built-in font: glyph bitmaps, decompressed once.
 struct Atlas {
     vector<unsigned char> px;
     std::unordered_map<uint32_t, int> at[4];
@@ -75,20 +75,19 @@ struct Atlas {
 };
 const Atlas& atlas() { static const Atlas a; return a; }
 
-double text_width(const vector<Run>& runs) {   // points
+double text_width(const vector<Run>& runs) {
     double w = 0;
     for (const Run& r : runs)
         for (uint32_t c : codepoints(r.t)) w += atlas().get(r.face, c).adv64 / 64.0;
     return w / PNG_SCALE;
 }
 
-// ------------------------------------------------------------------ canvases
+// What a figure is drawn with: dots, diamonds, rectangles and text, in points.
 struct Canvas {
     virtual ~Canvas() {}
-    virtual void circle(double x, double y, double r, uint32_t fill, double sw) = 0;    // black border sw
-    virtual void diamond(double x, double y, double r, uint32_t fill, double sw) = 0;   // r: half the diagonal
+    virtual void circle(double x, double y, double r, uint32_t fill, double sw) = 0;
+    virtual void diamond(double x, double y, double r, uint32_t fill, double sw) = 0;
     virtual void rect(double x0, double y0, double x1, double y1, uint32_t col) = 0;
-    // anchor 0 start, 1 middle, 2 end; vertical: read upwards
     virtual void text(double x, double y, const vector<Run>& runs, int anchor, bool vertical, uint32_t col) = 0;
 };
 
@@ -100,6 +99,7 @@ string xml(const string& s) {
 }
 string hex(uint32_t c) { char b[8]; snprintf(b, sizeof b, "#%06X", (unsigned)c); return b; }
 
+// The SVG canvas, which groups the dots of one colour.
 struct Svg : Canvas {
     string o;
     bool in_g = false;
@@ -142,9 +142,10 @@ struct Svg : Canvas {
     }
 };
 
+// The PNG canvas: anti-aliased shapes on an RGB image.
 struct Png : Canvas {
     int W, H;
-    vector<float> c;                     // RGB in 0..1
+    vector<float> c;
     Png(double w, double h) : W((int)std::ceil(w * PNG_SCALE)), H((int)std::ceil(h * PNG_SCALE)), c((size_t)W * H * 3, 1.0f) {}
     void blend(int x, int y, uint32_t col, double a) {
         if (x < 0 || y < 0 || x >= W || y >= H || !(a > 0)) return;
@@ -156,7 +157,8 @@ struct Png : Canvas {
         p[2] = p[2] * (1 - al) + (col & 255) / 255.0f * al;
     }
     static double cover(double v) { return v <= 0 ? 0 : v >= 1 ? 1 : v; }
-    template <class F> void shape(double cx, double cy, double ext, uint32_t col, F edge) {   // edge: signed distance (px)
+    // Fills a shape given by its signed distance to the edge, in pixels.
+    template <class F> void shape(double cx, double cy, double ext, uint32_t col, F edge) {
         const int x0 = (int)std::floor(cx - ext - 1), x1 = (int)std::ceil(cx + ext + 1), y0 = (int)std::floor(cy - ext - 1), y1 = (int)std::ceil(cy + ext + 1);
         for (int y = y0; y <= y1; y++)
             for (int x = x0; x <= x1; x++) blend(x, y, col, cover(edge(x + 0.5 - cx, y + 0.5 - cy) + 0.5));
@@ -188,7 +190,7 @@ struct Png : Canvas {
             const double dy = r.dy * PNG_SCALE;
             for (uint32_t cp : codepoints(r.t)) {
                 const font_data::Glyph& g = A.get(r.face, cp);
-                const int gx = (int)std::lround(pen) + g.x0, gy = (int)std::lround(dy) + g.y0;   // along and below the baseline
+                const int gx = (int)std::lround(pen) + g.x0, gy = (int)std::lround(dy) + g.y0;
                 for (int v = 0; v < g.h; v++)
                     for (int u = 0; u < g.w; u++) {
                         const unsigned char a = A.px[g.off + (size_t)v * g.w + u];
@@ -200,6 +202,7 @@ struct Png : Canvas {
             }
         }
     }
+    // Writes the image as a PNG file.
     void save(const string& path) const {
         vector<unsigned char> raw((size_t)(W * 3 + 1) * H);
         for (int y = 0; y < H; y++) {
@@ -213,31 +216,28 @@ struct Png : Canvas {
         libdeflate_free_compressor(z);
         if (!nz) die("--plot: compressing the PNG failed");
         zd.resize(nz);
-        FILE* f = fopen(path.c_str(), "wb");
-        if (!f) die("cannot write " + path);
+        vector<unsigned char> png = {137, 80, 78, 71, 13, 10, 26, 10};
+        auto be32 = [&](uint32_t v) { for (int sh = 24; sh >= 0; sh -= 8) png.push_back((unsigned char)(v >> sh)); };
         auto chunk = [&](const char* type, const vector<unsigned char>& data) {
-            unsigned char len[4] = {(unsigned char)(data.size() >> 24), (unsigned char)(data.size() >> 16), (unsigned char)(data.size() >> 8), (unsigned char)data.size()};
-            vector<unsigned char> td(type, type + 4);
-            td.insert(td.end(), data.begin(), data.end());
-            const uint32_t crc = libdeflate_crc32(0, td.data(), td.size());
-            unsigned char cb[4] = {(unsigned char)(crc >> 24), (unsigned char)(crc >> 16), (unsigned char)(crc >> 8), (unsigned char)crc};
-            fwrite(len, 1, 4, f); fwrite(td.data(), 1, td.size(), f); fwrite(cb, 1, 4, f);
+            be32((uint32_t)data.size());
+            const size_t at = png.size();
+            png.insert(png.end(), type, type + 4);
+            png.insert(png.end(), data.begin(), data.end());
+            be32(libdeflate_crc32(0, png.data() + at, png.size() - at));
         };
-        static const unsigned char sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
-        fwrite(sig, 1, 8, f);
         vector<unsigned char> ih = {(unsigned char)(W >> 24), (unsigned char)(W >> 16), (unsigned char)(W >> 8), (unsigned char)W,
                                     (unsigned char)(H >> 24), (unsigned char)(H >> 16), (unsigned char)(H >> 8), (unsigned char)H, 8, 2, 0, 0, 0};
         chunk("IHDR", ih);
-        // physical size: 150 dpi = 5906 pixels per metre
+        // The physical size, 150 dpi, is 5,906 pixels per metre.
         vector<unsigned char> phys = {0, 0, 23, 18, 0, 0, 23, 18, 1};
         chunk("pHYs", phys);
         chunk("IDAT", zd);
         chunk("IEND", {});
-        if (fclose(f) != 0) die("cannot write " + path);
+        write_file(path, png.data(), png.size());
     }
 };
 
-// ------------------------------------------------------------------ layout
+// Chooses round tick values for an axis.
 vector<double> ticks(double lo, double hi, int n, double& step) {
     const double range = hi - lo;
     step = 1;
@@ -260,9 +260,10 @@ uint32_t ld_colour(double r2) {
     return LD_COL[std::min(4, std::max(0, (int)std::floor(r2 / 0.2)))];
 }
 
-const double W = 504, ML = 48, MR = 10, MT = 8, PH = 150, PG = 18, MB = 36;   // 7 inches wide
+const double W = 504, ML = 48, MR = 10, MT = 8, PH = 150, PG = 18, MB = 36;
 const double R_DOT = 2.2, SW_DOT = 0.3, R_SIG = 4.2, SW_SIG = 0.5, AXIS = 0.6, TICK = 3, LINE_H = 10.5;
 
+// Draws the panels: axes, the p cut-off line, the SNPs coloured by r2, the signal SNPs and the legends.
 void draw(Canvas& cv, const PlotData& d, double H) {
     const size_t m = d.mb.size();
     cv.rect(0, 0, W, H, 0xFFFFFF);
@@ -275,7 +276,7 @@ void draw(Canvas& cv, const PlotData& d, double H) {
     const int np = 1 + (int)d.cond + (int)d.cs_panel;
     std::vector<bool> is_sig(m, false);
     for (int j : d.sig) is_sig[(size_t)j] = true;
-    // the -log10 P panels share one scale, with room above for the legend
+    // The -log10 P panels share one scale, with room above for the legend.
     double top_v = 0;
     for (size_t j = 0; j < m; j++) {
         if (std::isfinite(d.lp[j])) top_v = std::max(top_v, d.lp[j]);
@@ -285,18 +286,18 @@ void draw(Canvas& cv, const PlotData& d, double H) {
     const double ymax_p = std::max(4.0, top_v * 1.5);
     vector<int> order(m);
     for (size_t j = 0; j < m; j++) order[j] = (int)j;
-    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {   // no LD first, the highest r^2 on top
+    // SNPs without LD are drawn first and the highest r2 on top.
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
         const double ra = d.r2[(size_t)a], rb = d.r2[(size_t)b];
         if (std::isfinite(ra) != std::isfinite(rb)) return !std::isfinite(ra);
         return std::isfinite(ra) && ra < rb;
     });
 
     for (int pi = 0; pi < np; pi++) {
-        const int kind = pi == 0 ? 0 : (pi == 1 && d.cond) ? 1 : 2;   // 0 GWAS, 1 conditional, 2 credible sets
+        const int kind = pi == 0 ? 0 : (pi == 1 && d.cond) ? 1 : 2;
         const double top = MT + pi * (PH + PG), bot = top + PH;
         const double ymax = kind == 2 ? 1.0 : ymax_p;
         auto Y = [&](double v) { return bot - v / ymax * PH; };
-        // axes and ticks
         cv.rect(ML - AXIS / 2, top, ML + AXIS / 2, bot + AXIS / 2, BLACK);
         cv.rect(ML - AXIS / 2, bot - AXIS / 2, W - MR, bot + AXIS / 2, BLACK);
         double ystep = 1;
@@ -324,7 +325,7 @@ void draw(Canvas& cv, const PlotData& d, double H) {
                 if (std::isfinite(vv)) cv.diamond(X(d.mb[(size_t)d.sig[k]]), Y(vv), R_SIG, SIG_COL, SW_SIG);
             }
             if (kind == 0) {
-                if (!d.sig.empty()) {   // the legend: the signal SNPs, then r^2 from high to low (their names: the sets' legend)
+                if (!d.sig.empty()) {
                     vector<std::pair<int, string>> ent = {{-1, "Signal"}, {4, "0.8\xe2\x80\x93" "1"}, {3, "0.6\xe2\x80\x93" "0.8"}, {2, "0.4\xe2\x80\x93" "0.6"},
                                                           {1, "0.2\xe2\x80\x93" "0.4"}, {0, "0\xe2\x80\x93" "0.2"}};
                     double tw = 0;
@@ -347,7 +348,6 @@ void draw(Canvas& cv, const PlotData& d, double H) {
             for (size_t k = 0; k < d.cs.size(); k++)
                 for (auto& e : d.cs[k])
                     if (e.first == d.sig[k]) cv.diamond(X(d.mb[(size_t)e.first]), Y(e.second), R_SIG, SET_COL[k % 6], SW_SIG);
-            // the legend: each set with its signal SNP
             double tw = 0;
             vector<string> names;
             for (size_t k = 0; k < d.cs.size(); k++) {
@@ -366,7 +366,7 @@ void draw(Canvas& cv, const PlotData& d, double H) {
     const double bot_last = MT + np * PH + (np - 1) * PG;
     cv.text((ML + W - MR) / 2, bot_last + TICK + 23, {{"chr" + d.chr + " position (Mb)", REG, 0}}, 1, false, BLACK);
 }
-}   // namespace
+}
 
 void write_plot(const string& path, const PlotData& d, bool png) {
     const int np = 1 + (int)d.cond + (int)d.cs_panel;
@@ -385,9 +385,5 @@ void write_plot(const string& path, const PlotData& d, bool png) {
              "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%.3fin\" height=\"%.3fin\" viewBox=\"0 0 %.1f %.1f\" "
              "font-family=\"Arial, Helvetica, 'DejaVu Sans', sans-serif\">\n",
              W / 72, H / 72, W, H);
-    const string text = string(head) + c.o + "</svg>\n";
-    FILE* f = fopen(path.c_str(), "wb");
-    if (!f) die("cannot write " + path);
-    fputs(text.c_str(), f);
-    if (fclose(f) != 0) die("cannot write " + path);
+    write_file(path, string(head) + c.o + "</svg>\n");
 }

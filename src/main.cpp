@@ -1,8 +1,9 @@
 // fastCOND: conditional and joint analysis of GWAS summary statistics with an LD matrix from fastLD (or LDstore v2).
-// The command line follows GCTA's --cojo options; --ld (and --ld-z) replace --bfile.
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <map>
+#include <new>
 #include <set>
 #include <omp.h>
 #ifdef _WIN32
@@ -16,11 +17,10 @@
 #include "cojo.hpp"
 
 #define TOOL_NAME "fastCOND"
-#define TOOL_VERSION "0.6.0"
+#define TOOL_VERSION "0.6.1"
 #define TOOL_TITLE "conditional and joint analysis of GWAS summary statistics with an LD matrix"
 
-// The help: {flag, text} rows, the text in a fixed column after an 18-character flag field (a longer flag gets a line of
-// its own), {"", text} a continuation, {nullptr, text} a line printed as it is.
+// The help as {flag, text} rows: an empty flag continues the text, and a null flag prints the text as it is.
 static const char* const HELP[][2] = {
     {nullptr, TOOL_NAME " " TOOL_VERSION ": " TOOL_TITLE "."},
     {nullptr, ""},
@@ -28,7 +28,8 @@ static const char* const HELP[][2] = {
     {nullptr, ""},
     {"--cojo-file F", "summary statistics with a header: SNP EA REF EA_FREQ BETA SE P N (as effgwas writes them) or"},
     {"", "SNP A1 A2 freq b se p N (.ma); EA (A1) is the effect allele; INFO is used when present, other"},
-    {"", "columns are ignored. The SEs of any program will do: each SNP's information comes from its SE,"},
+    {"", "columns are ignored; plain or gzipped, and a genome-wide file will do (only the SNPs of the LD"},
+    {"", "matrix are kept). The SEs of any program will do: each SNP's information comes from its SE,"},
     {"", "read as a score test's (REGENIE, BOLT-LMM, SAIGE, effgwas) or an ordinary regression's (PLINK,"},
     {"", "LDAK), whichever the SNPs that explain >= 2% show"},
     {"--ld F", "the LD matrix of the region: fastLD's text matrix (plain or .gz; needs --ld-z) or a BCOR file;"},
@@ -85,7 +86,8 @@ static const char* const HELP[][2] = {
     {"", "signal SNPs"},
     {nullptr, ""},
     {"--threads N", "threads (default 1)"},
-    {"--out PREFIX", "the output files' prefix (required); the log is PREFIX.log"},
+    {"--out PREFIX", "the output files' prefix (required); the log is PREFIX.log, and the result files an"},
+    {"", "earlier run left under this prefix are removed first"},
 };
 
 static void print_help() {
@@ -101,7 +103,7 @@ static string quote(const string& s) {
     return "\"" + s + "\"";
 }
 
-// the banner: the tool, then when, where and how it was run, the command one option (with its values) per row
+// Prints the banner: the tool, when, where and how it was run, and the command with one option per row.
 static void banner(int argc, char** argv, int threads) {
     const string bar(LOG_BAR, '=');
     log_line(bar);
@@ -120,7 +122,26 @@ static void banner(int argc, char** argv, int threads) {
     }
 }
 
-int main(int argc, char** argv) {
+static const char* const RESULT_EXT[] = {".joint.tsv", ".joint_ld.tsv", ".cond.tsv", ".given.tsv", ".signals.tsv", ".cs.tsv", ".ldcheck.tsv", ".badsnps.tsv",
+                                         ".freq_badsnps.tsv", ".plot.svg", ".plot.png", ".log"};
+// Tells whether a path is one of the files a run with this prefix writes.
+static bool is_result_name(const string& out, const string& path) {
+    for (const char* e : RESULT_EXT)
+        if (path == out + e) return true;
+    const string pre = out + ".signal";
+    if (path.size() <= pre.size() + 4 || path.compare(0, pre.size(), pre) != 0 || path.compare(path.size() - 4, 4, ".tsv") != 0) return false;
+    return path.find_first_not_of("0123456789", pre.size()) == path.size() - 4;
+}
+// Removes the result files that an earlier run left under this prefix, so that none is taken for this run's.
+static long long remove_old_outputs(const string& out) {
+    long long n = 0;
+    for (const char* e : RESULT_EXT)
+        if (strcmp(e, ".log") != 0) n += remove((out + e).c_str()) == 0;
+    for (int k = 1; remove((out + ".signal" + std::to_string(k) + ".tsv").c_str()) == 0; k++) n++;
+    return n;
+}
+
+static int run(int argc, char** argv) {
     if (argc < 2 || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) { print_help(); return 0; }
     if (!strcmp(argv[1], "--version")) { puts(TOOL_NAME " " TOOL_VERSION); return 0; }
     static const std::set<string> FLAGS = {"--cojo-slct", "--cojo-stepwise", "--cojo-forward", "--cojo-backward", "--cojo-joint", "--gcta-compatible", "--ld-in-memory",
@@ -131,7 +152,7 @@ int main(int argc, char** argv) {
         const string k = argv[i];
         if (k.rfind("--", 0) != 0) die("unexpected '" + k + "' (options start with --)");
         if (FLAGS.count(k)) { fl.insert(k); continue; }
-        if (k == "--cojo-gc" || k == "--plot") {   // an optional value
+        if (k == "--cojo-gc" || k == "--plot") {
             fl.insert(k);
             if (i + 1 < argc && strncmp(argv[i + 1], "--", 2) != 0) kv[k] = argv[++i];
             continue;
@@ -140,15 +161,16 @@ int main(int argc, char** argv) {
         kv[k] = argv[++i];
     }
     auto take = [&](const string& k) { auto it = kv.find(k); if (it == kv.end()) return string(); string v = it->second; kv.erase(it); return v; };
-    auto num = [&](const string& k, double def) { const string v = take(k); return v.empty() ? def : atof(v.c_str()); };
+    auto num = [&](const string& k, double def) {
+        const string v = take(k);
+        double x = def;
+        if (!v.empty() && (!to_double(v.data(), v.data() + v.size(), x) || !std::isfinite(x))) die(k + " needs a number, not '" + v + "'");
+        return x;
+    };
     CojoArgs a;
     a.out = take("--out");
     if (a.out.empty()) die("--out is required");
     const int threads = std::max(1, (int)num("--threads", 1));
-    omp_set_num_threads(threads);
-    log_open(a.out + ".log");
-    banner(argc, argv, threads);
-
     const string ma_path = take("--cojo-file"), ld_path = take("--ld"), z_path = take("--ld-z");
     a.cond = take("--cojo-cond");
     a.extract = take("--extract");
@@ -158,18 +180,22 @@ int main(int argc, char** argv) {
     if (fl.count("--cojo-forward")) a.alg = 1;
     if (fl.count("--cojo-backward")) a.alg = 2;
     if ((int)a.slct + (int)a.joint + (int)!a.cond.empty() != 1) die("give one of --cojo-slct, --cojo-cond F, --cojo-joint");
+    if (!a.extract.empty() && !a.joint && a.alg != 2) die("--extract goes with --cojo-joint or --cojo-backward");
     a.p_cutoff = num("--cojo-p", 5e-8);
     if (!(a.p_cutoff > 0 && a.p_cutoff <= 0.05)) die("--cojo-p must be in (0, 0.05]");
     a.collinear = num("--cojo-collinear", 0.9);
     if (a.collinear < 0.01 || a.collinear > 0.99) die("--cojo-collinear must be between 0.01 and 0.99");
-    a.wind = (long long)(num("--cojo-wind", 10000) * 1000);
+    const double wind_kb = num("--cojo-wind", 10000);
+    if (!(wind_kb > 0)) die("--cojo-wind must be above 0");
+    a.wind = (long long)(std::min(wind_kb, 1e12) * 1000);
     a.top = (long long)num("--cojo-top-SNPs", -1);
     if (a.top != -1 && a.top < 1) die("--cojo-top-SNPs must be 1 or more");
     a.out_pc = num("--restrict-output-pC", -1);
     a.gc = fl.count("--cojo-gc") > 0;
-    if (kv.count("--cojo-gc")) a.gc_val = num("--cojo-gc", -1);
-    // the exact conditional SE by default (the user, 2026-11-30, after the simulation); --gcta-compatible: the smallest
-    // p chooses the next SNP and the SE is that of an unlinked SNP; --cojo-exact keeps the exact SE with it
+    if (kv.count("--cojo-gc")) {
+        a.gc_val = num("--cojo-gc", -1);
+        if (!(a.gc_val > 0)) die("--cojo-gc takes a value above 0, or none");
+    }
     a.by_p = fl.count("--gcta-compatible") > 0;
     a.exact = !a.by_p || fl.count("--cojo-exact") > 0;
     a.residual_ve = fl.count("--cojo-residual-ve") > 0;
@@ -177,6 +203,7 @@ int main(int argc, char** argv) {
     if (a.ld_ridge < 0) die("--ld-ridge must be 0 or more");
     a.signal_cond = fl.count("--cojo-signal-cond") > 0;
     a.cs = fl.count("--cojo-cs") > 0;
+    if ((a.signal_cond || a.cs) && !a.cond.empty()) die("--cojo-signal-cond and --cojo-cs go with --cojo-slct or --cojo-joint");
     a.cs_prior_sd = num("--cs-prior-sd", 0.15);
     a.cs_coverage = num("--cs-coverage", 0.95);
     if (!(a.cs_prior_sd > 0) || !(a.cs_coverage > 0 && a.cs_coverage < 1)) die("--cs-prior-sd must be above 0 and --cs-coverage between 0 and 1");
@@ -184,6 +211,7 @@ int main(int argc, char** argv) {
     if (!(a.cs_min_r2 >= 0 && a.cs_min_r2 < 1)) die("--cs-min-r2 must be at least 0 and below 1");
     a.ld_check = fl.count("--ld-check") > 0;
     a.ld_check_lambda = num("--ld-check-lambda", 0.1);
+    if (a.ld_check_lambda < 0) die("--ld-check-lambda must be 0 or more");
     if (fl.count("--plot")) {
         const string f = take("--plot");
         if (f.empty() || f == "svg") a.plot = 1;
@@ -191,17 +219,25 @@ int main(int argc, char** argv) {
         else die("--plot takes svg (the default) or png");
     }
     const double diff_freq = num("--diff-freq", 0.2);
+    if (diff_freq < 0) die("--diff-freq must be 0 or more");
     const string freq_path = take("--ld-freq");
     const string algo = take("--algo");
     if (!algo.empty() && algo != "fast" && algo != "gcta") die("--algo must be fast or gcta");
     a.gcta_algo = algo == "gcta";
     long long ld_n = (long long)num("--ld-n", 0);
+    if (ld_n < 0) die("--ld-n must be 0 or more");
     if (!kv.empty()) die("unknown option " + kv.begin()->first);
+    for (const string& in : {ma_path, ld_path, z_path, freq_path, a.cond, a.extract})
+        if (is_result_name(a.out, in)) die("--out " + a.out + " would overwrite the input " + in + ": choose another prefix");
 
-    // ---------------- inputs
-    MaFile ma;
-    { Tic t(ST_READ_SUMSTATS); ma = read_ma(ma_path); }
+    omp_set_num_threads(threads);
+    log_open(a.out + ".log");
+    banner(argc, argv, threads);
+    const long long n_old = remove_old_outputs(a.out);
+
+    // The LD file's SNP list comes first: only its SNPs are kept from the summary statistics.
     LdInfo li;
+    std::unique_ptr<NameIndex> names;
     {
         Tic t(ST_READ_LDSNPS);
         FILE* f = fopen(ld_path.c_str(), "rb");
@@ -215,19 +251,26 @@ int main(int argc, char** argv) {
             li = read_z_file(z_path, ld_path);
         }
         if (!ld_n) ld_n = li.n_samples;
+        names.reset(new NameIndex(li.snps, li.bcor ? ld_path : z_path));
+        if (!freq_path.empty()) read_ld_freq(freq_path, li, *names);
     }
-    if (!freq_path.empty()) { Tic t(ST_READ_LDSNPS); (void)read_ld_freq(freq_path, li); }
+    MaFile ma;
+    { Tic t(ST_READ_SUMSTATS); ma = read_ma(ma_path, li, *names, a.by_p || (a.gc && !(a.gc_val > 0))); }
+    names.reset();
     MatchCounts mc;
     Snps s;
     { Tic t(ST_MATCH); s = match_snps(ma, li, a.out, diff_freq, mc); }
     std::unique_ptr<LdRows> ld;
     if (s.size() > 0) { Tic t(ST_LD_OPEN); ld = open_ld(li, s, fl.count("--ld-in-memory") > 0); }
+    const long long n_ld = (long long)li.snps.size();
+    vector<LdSnp>().swap(li.snps);
+    vector<MaRow>().swap(ma.rows);
 
     log_section("Input");
     log_row("Summary statistics", ma_path);
     log_row("LD matrix", ld_path);
     log_row("LD matrix format", ld ? ld->describe() : string(li.bcor ? "BCOR" : "text"));
-    log_row("SNPs in the LD matrix", fmt_int((long long)li.snps.size()));
+    log_row("SNPs in the LD matrix", fmt_int(n_ld));
     if (!li.bcor) log_row("LD SNP list (row order)", z_path);
     if (!freq_path.empty()) log_row("LD sample frequencies", freq_path);
     else if (li.has_freq) log_row("LD sample frequencies", "allele2_freq column of " + z_path);
@@ -235,9 +278,9 @@ int main(int argc, char** argv) {
 
     log_section(string("SNP matching (by name, both alleles") + (ma.has_pos ? ", chromosome and position)" : ")"));
     log_row("Summary statistics lines", fmt_int(ma.lines));
-    log_row("Missing BETA, SE or P", fmt_int(ma.skipped_na));
-    log_row("Repeated SNP (first line kept)", fmt_int(mc.dup));
-    log_row("Not in the LD matrix", fmt_int(mc.absent));
+    log_row("Not in the LD matrix", fmt_int(ma.absent));
+    log_row("Missing or invalid values", fmt_int(ma.skipped_na));
+    log_row("Repeated SNP (first line kept)", fmt_int(ma.dup));
     log_row("Alleles differ", fmt_int(mc.bad_alleles));
     log_row("Position differs", ma.has_pos ? fmt_int(mc.bad_pos) : string("not checked (no CHR and BP columns)"));
     if (li.has_freq) {
@@ -251,10 +294,10 @@ int main(int argc, char** argv) {
 
     run_cojo(a, ma, s, *ld, ld_n);
 
-    // ---------------- output files, time and memory
     add_output("Log", a.out + ".log");
     log_section("Output files");
     for (auto& o : outputs()) log_row(o.first, o.second);
+    if (n_old) log_row("Removed first", fmt_int(n_old) + " result file" + (n_old == 1 ? "" : "s") + " of an earlier run with this prefix");
 
     log_section("Time and memory");
     char b[256];
@@ -264,7 +307,7 @@ int main(int argc, char** argv) {
     for (int k = 0; k < ST_N; k++) {
         if (g_stage_time[k] <= 0) continue;
         sum += g_stage_time[k];
-        const string rise = g_stage_rise[k] * 1024.0 >= 0.5 ? "+" + fmt_bytes(g_stage_rise[k] * 1073741824.0) : string();   // 0.5 MB or more
+        const string rise = g_stage_rise[k] * 1024.0 >= 0.5 ? "+" + fmt_bytes(g_stage_rise[k] * 1073741824.0) : string();
         snprintf(b, sizeof b, "  %-*s%-12s%s", LABEL_WIDTH, STAGE_NAMES[k], fmt_ms(g_stage_time[k]).c_str(), rise.c_str());
         log_line(b);
     }
@@ -272,4 +315,14 @@ int main(int argc, char** argv) {
     log_line(b);
     log_end(true);
     return 0;
+}
+
+int main(int argc, char** argv) {
+    try {
+        return run(argc, argv);
+    } catch (const std::bad_alloc&) {
+        die("out of memory");
+    } catch (const std::exception& e) {
+        die(string("unexpected error: ") + e.what());
+    }
 }
