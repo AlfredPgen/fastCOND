@@ -5,6 +5,7 @@
 //         candidate) and its collinearity from U = L^-1 Z (L L' = B, one new row of U per added SNP: O(k m)).
 // Independent code; GCTA (GPL-3) was read, not copied.
 #include "cojo.hpp"
+#include "plot.hpp"
 
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
@@ -91,19 +92,30 @@ public:
     bool near(int i, int j) const { return s.chr[(size_t)i] == s.chr[(size_t)j] && std::llabs(s.bp[(size_t)i] - s.bp[(size_t)j]) < a.wind; }
     double rr(int i, int j) { return i == j ? 1.0 : near(i, j) ? R(i)[(size_t)j] * shrink : 0.0; }
     double Bij(int i, int j) { return i == j ? msxb[(size_t)i] : rr(i, j) * std::sqrt(msxb[(size_t)i] * msxb[(size_t)j]); }
-    double BNij(int i, int j) {
-        return i == j ? DN[(size_t)i] : rr(i, j) * std::min(Nd[(size_t)i], Nd[(size_t)j]) * std::sqrt(msx[(size_t)i] * msx[(size_t)j]);
+    // the cross term of B_N per unit of r: GCTA min(N_i, N_j) sqrt(h_i h_j); fastCOND sqrt(D_i D_j) times the share of
+    // people the two SNPs have in common, min(N_i, N_j) / sqrt(N_i N_j) from the N column
+    vector<double> sdn, sqn;             // sqrt(D_j), sqrt(N_j)
+    double wN(int i, int j) const {
+        if (a.by_p) return std::min(Nd[(size_t)i], Nd[(size_t)j]) * std::sqrt(msx[(size_t)i] * msx[(size_t)j]);
+        const double ni = sqn[(size_t)i], nj = sqn[(size_t)j];
+        return sdn[(size_t)i] * sdn[(size_t)j] * (ni == nj ? 1.0 : std::min(ni, nj) / std::max(ni, nj));
     }
+    double BNij(int i, int j) { return i == j ? DN[(size_t)i] : rr(i, j) * wN(i, j); }
 
-    // fastCOND's model takes nothing from the SEs but the phenotypic variance, so that it holds whichever program wrote
-    // them: an ordinary regression's SE (PLINK, LDAK) has the fitted model's residual variance, a score test's or a mixed
-    // model's (REGENIE, BOLT-LMM, SAIGE, fastGWA, effgwas) the null model's, some with a correction for relatedness. Each
-    // SNP's sum of squares is D_j = N_j h_j, from the N column and its dosage variance h_j. The phenotypic variance is
-    // the median of N h se^2 over the SNPs without association (chi-square <= 2), where every kind of SE gives the
-    // same, since such a SNP has h b^2 ~ 0. GCTA (--gcta-compatible) instead inverts each SNP's SE as an ordinary
-    // regression's (Yang et al. 2012, eq. 13), which for a score-test SE gives N (1 - R2_j): a quarter of N for a SNP that
-    // explains 75% of the variance
+    // Each SNP's information D_j (its sum of squares in the GWAS regression, after the GWAS's covariates and with its
+    // relatedness correction) comes from its own SE, so that one signal's joint result is its marginal one. Two kinds of
+    // SE exist: a score test's or a mixed model's (REGENIE, BOLT-LMM, SAIGE, fastGWA, effgwas) has the null model's
+    // residual variance, D_j = Vp / SE_j^2; an ordinary regression's (PLINK, LDAK) the residual variance with the SNP in
+    // the model, on N - 2 degrees of freedom, D_j = Vp / (SE_j^2 + b_j^2 / (N_j - 2)). They differ by the SNP's R2, so the kind is read off the SNPs that
+    // explain at least 2%: their N h SE^2 / Vp is about 1 for a score test and 1 - R2 for an ordinary regression. Without
+    // such SNPs the two differ by less than 2% and the score test's is used. The phenotypic variance Vp is the median of
+    // N h se^2 over the SNPs without association (chi-square <= 2), the same for both kinds. GCTA (--gcta-compatible)
+    // inverts every SE as an ordinary regression's (Yang et al. 2012, eq. 13), which for a score-test SE gives N (1 - R2_j):
+    // a quarter of N for a SNP that explains 75% of the variance
     long long n_vp = 0;                  // the SNPs the phenotypic variance comes from
+    bool se_ols = false;                 // the SEs are an ordinary regression's
+    long long n_strong = 0;              // the SNPs that decided it (R2 >= 2%)
+    double strong_score = NAN, strong_ols = NAN;   // their median N h SE^2 / Vp, and with h b^2 added
     double vp_from_null() {
         vector<std::pair<double, double>> cu;   // (chi-square, N h se^2)
         for (size_t j = 0; j < m; j++) {
@@ -144,10 +156,29 @@ public:
         }
         Vp = a.by_p ? median_gcta(ma.vp) : vp_from_null();
         if (!(Vp > 0)) die("the phenotypic variance cannot be estimated from the summary statistics");
+        if (!a.by_p) {
+            vector<double> rs, ro;
+            for (size_t j = 0; j < m; j++) {
+                const double hb2 = msx[j] * b[j] * b[j], u = s.n_o[j] * msx[j] * se[j] * se[j];
+                if (!(hb2 >= 0.02 * Vp) || !(u > 0) || !std::isfinite(u)) continue;
+                rs.push_back(u / Vp);
+                ro.push_back((u + hb2) / Vp);
+            }
+            n_strong = (long long)rs.size();
+            if (n_strong > 0) {
+                strong_score = median_gcta(rs);
+                strong_ols = median_gcta(ro);
+                se_ols = std::fabs(std::log(strong_ols)) < std::fabs(std::log(strong_score));
+            }
+        }
+        sdn.resize(m); sqn.resize(m);
         for (size_t j = 0; j < m; j++) {
-            Nd[j] = a.by_p ? (Vp - msx[j] * b[j] * b[j]) / (msx[j] * se[j] * se[j]) + 1 : s.n_o[j];
+            if (a.by_p) Nd[j] = (Vp - msx[j] * b[j] * b[j]) / (msx[j] * se[j] * se[j]) + 1;
+            else Nd[j] = Vp / (msx[j] * (se[j] * se[j] + (se_ols ? b[j] * b[j] / (s.n_o[j] - 2) : 0.0)));
             DN[j] = msx[j] * Nd[j];
             if (!(Nd[j] > 0) || !(DN[j] > 0) || !(msxb[j] > 0) || !std::isfinite(DN[j])) { unusable[j] = 1; n_bad_nd++; }
+            sdn[j] = std::sqrt(std::max(DN[j], 0.0));
+            sqn[j] = std::sqrt(std::max(s.n_o[j], 0.0));
         }
         Ve = Vp;
     }
@@ -220,7 +251,7 @@ public:
     void add_U_row(int x) {
         const size_t t = U.size();
         const vector<double>& Rx = R(x);   // loaded before the parallel loop (the row cache is not thread safe)
-        const double sx = std::sqrt(msxb[(size_t)x]), nx = Nd[(size_t)x], mx = std::sqrt(msx[(size_t)x]);
+        const double sx = std::sqrt(msxb[(size_t)x]);
         double ss = 0, ssN = 0;
         for (size_t r = 0; r < t; r++) {
             ss += U[r][(size_t)x] * U[r][(size_t)x];
@@ -236,7 +267,7 @@ public:
             for (size_t k = 0; k < t; k++) v -= U[k][(size_t)x] * U[k][(size_t)j];
             row[(size_t)j] = v / d;
             if (a.exact) {
-                double w = (j == x) ? DN[(size_t)x] : r * std::min(nx, Nd[(size_t)j]) * mx * std::sqrt(msx[(size_t)j]);
+                double w = (j == x) ? DN[(size_t)x] : r * wN(x, (int)j);
                 for (size_t k = 0; k < t; k++) w -= UN[k][(size_t)x] * UN[k][(size_t)j];
                 rowN[(size_t)j] = w / dN;
             }
@@ -289,20 +320,31 @@ public:
         }
     }
 
-    // --cojo-residual-ve: the residual variance after the selected SNPs (GCTA's formula for actual genotypes,
-    // massoc_calcu_Ve): ((d - 1) Vp - sum_k D_k bJ_k b_k) / (d - k), d the median effective N of the selected SNPs
-    double residual_ve(const VectorXd& bJ) {
-        if (!a.residual_ve || cur.empty()) return Vp;
-        vector<double> nd;
-        double sum = 0;
-        for (size_t k = 0; k < cur.size(); k++) { nd.push_back(Nd[(size_t)cur[k]]); sum += DNs((long long)k) * bJ((long long)k) * b[(size_t)cur[k]]; }
-        const double d = median_gcta(nd), k = (double)cur.size();
-        const double v = d - k >= 1 ? ((d - 1) * Vp - sum) / (d - k) : -1;
+    // --cojo-residual-ve: the residual variance after k SNPs that explain the sum of squares ss = sum_k D_k bJ_k b_k,
+    // d the median effective N of the selected SNPs: GCTA's formula for actual genotypes (massoc_calcu_Ve),
+    // ((d - 1) Vp - ss) / (d - k); fastCOND's with the intercept's degree of freedom, ((d - 1) Vp - ss) / (d - 1 - k), which
+    // is Vp without SNPs
+    double ve_after(double ss, double d, double k) {
+        const double den = a.by_p ? d - k : d - 1 - k;
+        const double v = den >= 1 ? ((d - 1) * Vp - ss) / den : -1;
         if (!(v > 0)) { n_ve_fallback++; return Vp; }
         return v;
     }
+    double sel_d() const {
+        vector<double> nd;
+        for (int x : cur) nd.push_back(Nd[(size_t)x]);
+        return median_gcta(nd);
+    }
+    double residual_ve(const VectorXd& bJ) {
+        if (!a.residual_ve || cur.empty()) return Vp;
+        double ss = 0;
+        for (size_t k = 0; k < cur.size(); k++) ss += DNs((long long)k) * bJ((long long)k) * b[(size_t)cur[k]];
+        return ve_after(ss, sel_d(), (double)cur.size());
+    }
 
-    // joint effects of the selected SNPs: bJ = B_N^-1 D b, var = Ve diag(B_N^-1)
+    // joint effects of the selected SNPs: bJ = B_N^-1 D b, var = Ve diag(B_N^-1). fastCOND tests each selected SNP
+    // against the residual variance of the model without it (ss less bJ_i^2 / (B_N^-1)_ii, the sum of squares it alone
+    // adds), as a score test does, so that one signal's SE is its marginal SE; GCTA uses the residual of the whole model
     void joint(VectorXd& bJ, VectorXd& sej, VectorXd& pJ, VectorXd& chiJ) {
         const long long k = (long long)cur.size();
         VectorXd db(k);
@@ -310,6 +352,11 @@ public:
         bJ = BNi * db;
         Ve = residual_ve(bJ);
         sej = BNi.diagonal() * Ve;
+        if (a.residual_ve && !a.by_p) {
+            const double ss = db.dot(bJ), d = sel_d();
+            for (long long i = 0; i < k; i++)
+                if (BNi(i, i) > 0) sej(i) = BNi(i, i) * ve_after(ss - bJ(i) * bJ(i) / BNi(i, i), d, (double)(k - 1));
+        }
         pJ = VectorXd::Ones(k);
         chiJ = VectorXd::Zero(k);
         for (long long i = 0; i < k; i++) {
@@ -387,7 +434,7 @@ public:
                     for (long long i = 0; i < k; i++) {
                         const int x = cur[(size_t)i];
                         if (!near(x, j)) continue;
-                        zb += (*Rs[(size_t)i])[(size_t)j] * shrink * std::min(Nd[(size_t)x], Nd[(size_t)j]) * std::sqrt(msx[(size_t)x] * msx[(size_t)j]) * bJ(i);
+                        zb += (*Rs[(size_t)i])[(size_t)j] * shrink * wN(x, j) * bJ(i);
                     }
                     num = B2 * b[(size_t)j] - zb;
                     ok = true;
@@ -525,11 +572,8 @@ public:
         double ve = Vp;
         if (a.residual_ve && k > 0) {
             vector<double> nd;
-            double sum = 0;
-            for (long long x = 0; x < k; x++) { nd.push_back(Nd[(size_t)given[(size_t)x]]); sum += db(x) * bJ(x); }
-            const double d = median_gcta(nd);
-            const double v = d - (double)k >= 1 ? ((d - 1) * Vp - sum) / (d - (double)k) : -1;
-            if (v > 0) ve = v; else n_ve_fallback++;
+            for (long long x = 0; x < k; x++) nd.push_back(Nd[(size_t)given[(size_t)x]]);
+            ve = ve_after(db.dot(bJ), median_gcta(nd), (double)k);
         }
         ve_used = ve;
         vector<const vector<double>*> Rs((size_t)k);
@@ -543,7 +587,7 @@ public:
             VectorXd zn(k);
             for (long long x = 0; x < k; x++) {
                 const int g = given[(size_t)x];
-                zn(x) = near(g, (int)j) ? (*Rs[(size_t)x])[(size_t)j] * shrink * std::min(Nd[(size_t)g], Nd[(size_t)j]) * std::sqrt(msx[(size_t)g] * msx[(size_t)j]) : 0.0;
+                zn(x) = near(g, (int)j) ? (*Rs[(size_t)x])[(size_t)j] * shrink * wN(g, (int)j) : 0.0;
             }
             const double nu = DN[(size_t)j] * b[(size_t)j] - (k ? zn.dot(bJ) : 0.0);
             const double den = DN[(size_t)j] - (k ? zn.dot(BNgi * zn) : 0.0);
@@ -727,12 +771,20 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         vector<double> nd;
         for (size_t j = 0; j < m; j++) if (!c.unusable[j]) nd.push_back(c.Nd[j]);
         const string med = nd.empty() ? "" : ", median " + fmt_int((long long)std::llround(median_gcta(nd)));
+        if (!a.by_p) {
+            const string at = c.n_strong > 0 ? "N h SE^2 / Vp of the " + fmt_int(c.n_strong) + " SNPs explaining >= 2%: " + fmt_g(c.strong_score, 4) +
+                                                   ", with h BETA^2 added " + fmt_g(c.strong_ols, 4)
+                                             : "no SNP explains 2%, where the two kinds differ by less than 2%";
+            log_row("SE type", string(c.se_ols ? "ordinary regression" : "score test") + " (" + at + ")");
+        }
         log_row("Effective N", (a.by_p ? "from each SNP's SE as an ordinary regression's, (Vp - h BETA^2) / (h SE^2) + 1"
-                                       : "the N column") + med);
+                                : c.se_ols ? "from each SNP's SE, Vp / (h (SE^2 + BETA^2 / (N - 2)))" : "from each SNP's SE, Vp / (h SE^2)") + med);
     }
     log_row("Effective N <= 0 (left out)", fmt_int(c.n_bad_nd));
     log_row("Conditional effects", a.exact ? "joint-model effects with exact SEs" : "SE as if unlinked to the selected SNPs (conservative; --gcta-compatible)");
-    log_row("Residual variance", a.residual_ve ? "after the selected SNPs (--cojo-residual-ve)" : "phenotypic variance");
+    log_row("Residual variance", !a.residual_ve ? "phenotypic variance"
+                                 : a.by_p ? "after the selected SNPs (--cojo-residual-ve)"
+                                          : "after the selected SNPs (--cojo-residual-ve); a selected SNP's own test without it");
     log_row("LD window", fmt_int(a.wind / 1000) + " kb");
     if (a.ld_ridge > 0) log_row("LD ridge", "r / (1 + " + fmt_g(a.ld_ridge, 3) + ")");
     if (a.gcta_algo) log_row("Algorithm", "matrices rebuilt and inverted at every step (--algo gcta)");
@@ -808,6 +860,9 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         vector<int> max_with;                    //   that other set (-1: none)
         vector<double> top_r2;                   //   the top SNP's R^2 with the other signal SNPs (NaN: one signal)
         vector<string> top_info;                 //   the top SNP's info score in the LD sample ("NA" unknown)
+        vector<double> chi_j;                    // each signal's joint chi-square (for --plot)
+        long long cs_out_ld = 0;                 // SNPs left out of the sets as not in LD with their signal SNP
+        vector<vector<std::pair<int, double>>> cs_pp;   // each credible set: (SNP, posterior probability) (for --plot)
     };
     // the LD itself (the matrix's r, without --ld-ridge; 0 beyond the window), for the credible sets' r^2
     auto r_raw = [&](int i, int j) { return i == j ? 1.0 : c.near(i, j) ? c.R(i)[(size_t)j] : 0.0; };
@@ -833,6 +888,8 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         vector<int> in_cs(sig.size(), -1);
         vector<double> cs_top_ppv(sig.size(), NAN), cs_top_r2(sig.size(), NAN);
         vector<vector<int>> cs_mem(sig.size());
+        vector<vector<std::pair<int, double>>> cs_pp(a.cs ? sig.size() : 0);
+        vector<long long> cs_out_ld(sig.size(), 0);   // per set: SNPs left out as not in LD with the signal SNP
         string cso = "SIGNAL\tSIGNAL_SNP\tSNP\tBP\tINFO_LD\tPP\tCUM_PP\tR2_WITH_SIGNAL\tPARTIAL_R2_WITH_SIGNAL\n";
         vector<string> cs_top_info(sig.size(), "NA");
         if (per) {
@@ -854,12 +911,6 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
                 if (a.signal_cond) write_out(a.out + ".signal" + std::to_string(k + 1) + ".tsv", o, "");
                 if (a.cs) {
                     const vector<double> la = c.log_abf(cc);
-                    double mx = -INFINITY;
-                    for (double v : la) mx = std::max(mx, v);
-                    vector<std::pair<double, size_t>> pp;
-                    double tot = 0;
-                    for (size_t j = 0; j < m; j++) if (std::isfinite(la[j])) { const double e = std::exp(la[j] - mx); pp.push_back({e, j}); tot += e; }
-                    std::sort(pp.begin(), pp.end(), [](const std::pair<double, size_t>& x, const std::pair<double, size_t>& y) { return x.first > y.first; });
                     // each SNP's LD with the signal SNP: r^2, and the partial r^2 given the other signals, which is the LD that
                     // counts in this signal's dataset (conditioned on them): a SNP in no LD with the signal SNP can carry the
                     // same conditional association through the haplotypes of the other signals, and a close proxy less of it
@@ -884,6 +935,20 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
                         const double pr = (rjk - rgk.dot(w)) / std::sqrt(dj * dk);
                         return pr * pr;
                     };
+                    // the candidates: the SNPs in LD with the signal SNP (partial r^2 >= --cs-min-r2, given the other signals).
+                    // A SNP in no LD with it cannot be the variant behind its association, however strong its own; without
+                    // this, an association just below the p cut-off that no signal takes up enters the set
+                    vector<std::pair<double, size_t>> pp;
+                    vector<size_t> keep;
+                    double mx = -INFINITY, tot = 0;
+                    for (size_t j = 0; j < m; j++) {
+                        if (!std::isfinite(la[j])) continue;
+                        if (a.cs_min_r2 > 0 && !(partial_r2((int)j) >= a.cs_min_r2)) { cs_out_ld[k]++; continue; }
+                        keep.push_back(j);
+                        mx = std::max(mx, la[j]);
+                    }
+                    for (size_t j : keep) { const double e = std::exp(la[j] - mx); pp.push_back({e, j}); tot += e; }
+                    std::sort(pp.begin(), pp.end(), [](const std::pair<double, size_t>& x, const std::pair<double, size_t>& y) { return x.first > y.first; });
                     double cum = 0;
                     for (auto& e : pp) {
                         const double pr = e.first / tot;
@@ -891,6 +956,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
                         cum += pr;
                         cs_size[k]++;
                         cs_mem[k].push_back(j);
+                        cs_pp[k].push_back({j, pr});
                         if (j == sig[k]) in_cs[k] = 1;
                         const double r1 = r_raw(sig[k], j), p2 = partial_r2(j);
                         cso += std::to_string(k + 1) + "\t" + s.id[(size_t)sig[k]] + "\t" + s.id[e.second] + "\t" + std::to_string(s.bp[e.second]) + "\t" + info_str(j) + "\t" +
@@ -978,7 +1044,41 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         for (size_t k = 0; k < sig.size(); k++) { st.cs_total += cs_size[k]; st.cs_have += in_cs[k] == 1; }
         st.sig = sig; st.size = cs_size; st.top = cs_top; st.top_pp = cs_top_ppv; st.max_r2 = max_r2; st.max_with = max_with; st.top_r2 = cs_top_r2;
         st.top_info = cs_top_info;
+        st.chi_j.assign(chiJ.data(), chiJ.data() + chiJ.size());
+        st.cs_pp = cs_pp;
+        for (long long v : cs_out_ld) st.cs_out_ld += v;
         return st;
+    };
+
+    // --plot: the GWAS (each SNP's P from BETA and SE), the results conditional on the signals (their joint P), and the
+    // credible sets; colour: each SNP's largest r^2 with a signal SNP
+    auto make_plot = [&](const vector<int>& sig, const SignalStats* st, bool cond) {
+        if (!a.plot) return;
+        Tic t(ST_WRITE);
+        PlotData d;
+        d.chr = m ? chrom_norm(s.chr[0]) : string();   // "chrX position (Mb)" also where the GWAS writes 23
+        d.p_cut = a.p_cutoff;
+        d.mb.resize(m); d.lp.resize(m); d.lpc.assign(m, NAN); d.r2.assign(m, NAN);
+        const double g = c.gc > 0 ? c.gc : 1.0;
+        for (size_t j = 0; j < m; j++) { d.mb[j] = s.bp[j] / 1e6; d.lp[j] = neglog10p_chi2(c.chisq[j] / g); }
+        d.sig = sig;
+        for (int x : sig) d.sig_name.push_back(s.id[(size_t)x]);
+        if (!sig.empty())
+            for (size_t j = 0; j < m; j++) {
+                double mx = 0;
+                for (int x : sig) { const double r = r_raw(x, (int)j); mx = std::max(mx, r * r); }
+                d.r2[j] = mx;
+            }
+        if (cond) {
+            d.cond = true;
+            for (auto& e : c.last_cond) if (e.second.p <= 1.5 && e.second.chi >= 0) d.lpc[(size_t)e.first] = neglog10p_chi2(e.second.chi);
+            for (size_t k = 0; k < sig.size(); k++)
+                d.sig_lpc.push_back(st && k < st->chi_j.size() ? neglog10p_chi2(st->chi_j[k]) : d.lp[(size_t)sig[k]]);
+        }
+        if (st && a.cs && st->cs_pp.size() == sig.size() && !sig.empty()) { d.cs = st->cs_pp; d.cs_panel = true; }
+        const string path = a.out + (a.plot == 2 ? ".plot.png" : ".plot.svg");
+        write_plot(path, d, a.plot == 2);
+        add_output("Plot", path);
     };
 
     auto read_list = [&](const string& path) {
@@ -1034,7 +1134,11 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
                 if (c.steps.size() > show) log_line("  ... " + fmt_int((long long)(c.steps.size() - show)) + " more steps");
             }
             show_joint_p = fwd;
-            if (slct.empty()) { if (a.ld_check) c.ld_check_run(a.out); return 0; }   // nothing selected: the LD check still runs
+            if (slct.empty()) {   // nothing selected: the GWAS panel and the LD check still come
+                make_plot({}, nullptr, false);
+                if (a.ld_check) c.ld_check_run(a.out);
+                return 0;
+            }
         } else {
             long long listed = -1;
             if (!a.extract.empty()) {
@@ -1055,7 +1159,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
                 log_row("Kept", fmt_int((long long)slct.size()));
                 log_row("LD rows read", fmt_int(ld.rows_read) + " of " + fmt_int((long long)m));
                 show_joint_p = false;
-                if (slct.empty()) { if (a.ld_check) c.ld_check_run(a.out); return 0; }
+                if (slct.empty()) { make_plot({}, nullptr, false); if (a.ld_check) c.ld_check_run(a.out); return 0; }
             } else {
                 log_section("Joint analysis");
                 log_row("SNPs", n_in);
@@ -1082,6 +1186,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
             cst = write_cma(out_rem);
         }
         const SignalStats st = signals_out(slct, show_joint_p);
+        make_plot(slct, &st, cma);
         if (cma) {
             log_section("Conditional analysis (given the selected SNPs)");
             log_cma(cst, "selected");
@@ -1096,6 +1201,9 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
             log_section("Credible sets");
             log_row("Coverage", fmt_g(100 * a.cs_coverage, 3) + "%");
             log_row("Prior SD of an effect", fmt_g(a.cs_prior_sd, 3) + " phenotype SD");
+            log_row("Candidates", a.cs_min_r2 > 0 ? "SNPs with r2 >= " + fmt_g(a.cs_min_r2, 3) + " with the signal SNP (given the other signals); " +
+                                                        fmt_int(st.cs_out_ld) + " left out across the sets"
+                                                  : "every SNP (--cs-min-r2 0)");
             log_row("SNPs in the sets", fmt_int(st.cs_total));
             log_row("Signal SNP in its own set", fmt_int(st.cs_have) + " of " + fmt_int((long long)slct.size()));
             // per set: its signal SNP, size, top SNP, and the largest r^2 with another set (at most 30 rows)
@@ -1144,6 +1252,7 @@ int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, lon
         const vector<CondOut> cc = c.conditional(rem);
         for (size_t r = 0; r < rem.size(); r++) c.last_cond[rem[r]] = cc[r];
         const CmaStats cst = write_cma(rem);
+        make_plot(pg, nullptr, true);
         log_section("Conditional analysis (given the listed SNPs)");
         log_row("Given SNPs", fmt_int((long long)pg.size()) + " of the " + fmt_int((long long)given.size()) + " in " + a.cond);
         log_cma(cst, "given");

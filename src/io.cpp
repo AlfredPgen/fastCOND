@@ -238,9 +238,9 @@ long long read_ld_freq(const string& path, LdInfo& ld) {
     return n;
 }
 
-// chromosome names as fastLD reads them: "chr9" = "09" = "9" (CKB's BGEN indexes pad to two digits); PLINK's 23-26 are
+// chromosome names as fastLD reads them: "chr9" = "09" = "9" (some BGEN indexes pad to two digits); PLINK's 23-26 are
 // X, Y, XY and MT
-static string chrom_norm(string c) {
+string chrom_norm(string c) {
     if (c.size() > 3 && (c.compare(0, 3, "chr") == 0 || c.compare(0, 3, "CHR") == 0)) c = c.substr(3);
     size_t z = 0;
     while (z + 1 < c.size() && c[z] == '0') z++;

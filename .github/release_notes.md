@@ -4,6 +4,23 @@ from a matrix that fastLD or LDstore v2 writes).
 **Install:** download `fastCOND_linux_x86_64` and run `chmod +x fastCOND_linux_x86_64`. A static binary for x86-64
 Linux, with no dependencies.
 
+**New in 0.6.0**
+- Each SNP's information now comes from its own SE: Vp / SE^2 for a score test's SE (REGENIE, BOLT-LMM, SAIGE,
+  fastGWA, effgwas), Vp / (SE^2 + BETA^2 / (N - 2)) for an ordinary regression's (PLINK, LDAK). fastCOND reads the kind
+  off the SNPs that explain at least 2% and reports it in the log. The SE carries what the GWAS adjusted for
+  (covariates, relatedness), so a lone signal's joint result is its marginal one: in 0.5 its SE could differ by about
+  a percent where the raw dosage variance ignores what the GWAS adjusted for.
+- `--cojo-residual-ve`: each selected SNP is tested against the residual variance of the model without it (a lone
+  signal keeps its marginal SE); the conditional tests use the residual variance after all selected SNPs.
+- Credible sets take only SNPs in LD with their signal SNP (r2 >= 0.1, partial given the other signals;
+  `--cs-min-r2`, 0 for every SNP). Before, an association just below the p cut-off that no signal took up could enter
+  the set of a signal it is independent of.
+- `--plot [svg|png]`: the region in up to three panels over position (the GWAS, the results conditional on the signals,
+  the credible sets), coloured by r2 with the signal SNPs; SVG by default, PNG at 150 dpi with a built-in font.
+  Chromosome 23 is labelled X.
+- `--help` lists one option per row, aligned.
+- The tests run the analyses from a BCOR file too, against numpy with the BCOR's own values.
+
 **New in 0.5.2**
 - Fixed: a Z file whose chromosome names have leading zeros (`09`, as LDstore and fastLD need for a BGEN index that
   pads them) did not match summary statistics with `9`, so every SNP was dropped as "Position differs". Chromosome

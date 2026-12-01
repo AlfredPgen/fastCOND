@@ -37,6 +37,9 @@ struct LdInfo {
     uint64_t corr_off = 0;
     string path;
 };
+// a chromosome name compared across files and shown in the plot: no "chr" prefix or leading zeros, upper case,
+// 23/24/25/26 as X/Y/XY/MT (some GWAS programs and file names write X as 23)
+string chrom_norm(string c);
 LdInfo read_bcor_header(const string& path);
 LdInfo read_z_file(const string& path, const string& ld_text_path);
 // the LD sample's allele frequencies (rsid allele1 allele2 allele2_freq, by name; the order need not be the Z file's)

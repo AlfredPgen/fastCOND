@@ -118,4 +118,32 @@ foreach ($line in (& $py -P "$g\tests\check_edge_cases.py" $exe "$o\edge")) {
     $det = if ($line -match '(\(.*\))$') { $Matches[1] } else { '' }
     Check ($line.Substring(6) -replace ' \(.*$', '') ($line.StartsWith('PASS')) $det
 }
+# 9. the LD as a BCOR file, as the cluster scripts give it (fastLD --write-bcor): the numbers of 3 and 5 against numpy
+#    with the BCOR's own values (decoded as fastCOND decodes them), rows held in memory against rows read when needed,
+#    and the scripts' options (with --ld-freq and --plot) from BCOR against the same from the text matrix
+& $py -P "$g\tests\bcor_to_text.py" "$td\r600k.bcor" "$td\r600k" "$o\r600kb" | Out-Null
+$bb = @('--cojo-file', "$td\r600k.ma", '--ld', "$td\r600k.bcor")
+foreach ($opt in @(@('exact'), @('resve'), @('exact','resve'))) {
+    $fl = @()
+    if (-not ($opt -contains 'exact')) { $fl += '--gcta-compatible' }
+    if ($opt -contains 'resve') { $fl += '--cojo-residual-ve' }
+    $nm = 'bcor_opt_' + ($opt -join '_')
+    Run $nm ($bb + '--cojo-slct' + $fl)
+    $r = & $py -P "$g\tests\check_options.py" "$o\r600kb" "$o\$nm" @opt
+    Check "BCOR --$($opt -join ' --'): effects, SEs and p-values equal numpy" ($LASTEXITCODE -eq 0) "($($r -join '; '))"
+}
+Run 'bcor_sig' ($bb + '--cojo-slct', '--cojo-signal-cond', '--cojo-cs')
+$r = & $py -P "$g\tests\check_signals.py" "$o\r600kb" "$o\bcor_sig"
+$d1 = [double]((($r[0] -split 'rel diff ')[1] -split ';')[0]); $du = [double]((($r[0] -split 'R2_UNIQUE max rel diff ')[1] -split ';')[0])
+$dm = [double](($r[0] -split 'R2_MARGINAL max rel diff ')[1]); $d2 = [double](($r[1] -split 'SE ')[1]); $d3 = [double](($r[2] -split 'MAX_R2_CS ')[1])
+Check 'BCOR: variance explained, the signal datasets and the credible sets'' r2 equal numpy' ($d1 -lt 1e-5 -and $du -lt 1e-5 -and $dm -lt 1e-5 -and $d2 -lt 1e-5 -and $d3 -lt 1e-5) "($($r -join '; '))"
+Run 'bcor_mem' ($bb + '--cojo-slct', '--cojo-signal-cond', '--cojo-cs', '--ld-in-memory')
+$same = $true
+foreach ($e in 'joint', 'cond', 'joint_ld', 'signals', 'cs', 'signal1') { if (-not (Same "$o\bcor_sig.$e.tsv" "$o\bcor_mem.$e.tsv")) { $same = $false } }
+Check 'BCOR held in memory (--ld-in-memory) gives the same files as rows read when needed' $same
+$pipe = @('--ld-freq', "$td\r600k.freq", '--cojo-slct', '--cojo-residual-ve', '--cojo-signal-cond', '--cojo-cs', '--plot')
+Run 'pipe_text' ($base + $pipe)
+Run 'pipe_bcor' ($bb + $pipe)
+$r = & $py -P "$g\tests\compare_runs.py" "$o\pipe_text" "$o\pipe_bcor"
+Check 'the cluster scripts'' options: BCOR gives the text matrix''s SNPs in every table, the numbers within 1e-3' ($LASTEXITCODE -eq 0 -and (Test-Path "$o\pipe_bcor.plot.svg")) "($r)"
 "{0} passed, {1} failed" -f $script:pass, $script:fail

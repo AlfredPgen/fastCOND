@@ -136,7 +136,40 @@ kept_bad = sum(1 for r in lt[0] if r["REMOVED_IN_ROUND"] == "0" and r["P"] != "N
 check(rc == 0 and rem == k and pairs == k and kept_bad == 0, "the LD check removes until no SNP is below 5e-8 (300 rounds, one SNP per pair)",
       f"exit {rc}, removed {rem}, pairs with one removed {pairs}, kept below 5e-8 {kept_bad}")
 
-# 8. chromosome names: the Z file's "01" (a BGEN index padded to two digits, as CKB's) matches the GWAS's CHR "1", and
+# 9 (below 8). one signal: its joint result is its marginal one (BETA_J = BETA, SE_J = SE, P_J = P), also with
+#    --cojo-residual-ve, although each SNP's SE carries its own adjustment for the GWAS's covariates (here 0 to 3% above
+#    1 / sqrt(N h), z kept); an SNP unlinked to it keeps its marginal result as its conditional one
+def one_signal():
+    p, snp = region("one", [("A", .42, 12.0)], np.eye(1))
+    L = open(p + ".tsv").read().splitlines()
+    out_l = [L[0]]
+    for i, line in enumerate(L[1:]):
+        v = line.split("\t")
+        k = 1 + 0.03 * ((i * 37) % 101) / 100
+        v[8] = f"{float(v[8]) * k:.12g}"   # BETA (z kept)
+        v[9] = f"{float(v[9]) * k:.12g}"   # SE
+        out_l.append("\t".join(v))
+    open(p + ".tsv", "w", newline="\n").write("\n".join(out_l) + "\n")
+    worst, worst_c = 0.0, 0.0
+    for tag, extra in (("one", []), ("one_resve", ["--cojo-residual-ve"])):
+        rc, o = run(p, tag, "--cojo-slct", *extra)
+        jt = table(o + ".joint.tsv")
+        if rc != 0 or not jt or len(jt[0]) != 1:
+            return False, f"{tag}: exit {rc}, {len(jt[0]) if jt else 'no'} selected"
+        r = jt[0][0]
+        worst = max(worst, abs(float(r["BETA_J"]) / float(r["BETA"]) - 1), abs(float(r["SE_J"]) / float(r["SE"]) - 1),
+                    abs(float(r["P_J"]) / float(r["P"]) - 1))
+        if not extra:
+            ct = table(o + ".cond.tsv")
+            for c in ct[0]:
+                if c["BETA_C"] != "NA" and abs(float(c["BETA"]) / float(c["SE"])) > 1:
+                    worst_c = max(worst_c, abs(float(c["BETA_C"]) / float(c["BETA"]) - 1), abs(float(c["SE_C"]) / float(c["SE"]) - 1))
+    return worst < 1e-5 and worst_c < 1e-5, f"max rel diff joint/marginal {worst:.1e}, unlinked conditional/marginal {worst_c:.1e}"
+
+
+ok9, det9 = one_signal()
+
+# 8. chromosome names: the Z file's "01" (a BGEN index padded to two digits) matches the GWAS's CHR "1", and
 #    the outputs keep the GWAS's "1"
 p, snp = region("chr0", [("A", .42, 20.0)], np.eye(1))
 zl = open(p + ".z").read().splitlines()
@@ -149,3 +182,74 @@ pos = [l.split()[-1] for l in log.splitlines() if "Position differs" in l]
 check(rc == 0 and jt is not None and jt[0] and jt[0][0]["CHR"] == "1" and pos == ["0"],
       "the Z file's chromosome 01 matches CHR 1, and the outputs keep CHR 1",
       f"exit {rc}, position differs {pos}, joint CHR {jt[0][0]['CHR'] if jt and jt[0] else 'none'}")
+check(ok9, "one signal: joint = marginal (also --cojo-residual-ve); unlinked SNPs: conditional = marginal", det9)
+
+
+# 10. --plot: an SVG that parses, with the three panels and a dot for every SNP; --plot png: a valid PNG (signature,
+#     IHDR, the IDAT stream of the right size, CRCs) of the same 7-inch figure at 150 dpi, not blank
+def plot_check():
+    import struct
+    import xml.dom.minidom
+    import zlib
+    p, snp = region("plot", [("A", .42, 20.0), ("B", .42, 12.0)], np.array([[1, .3], [.3, 1]]))
+    rc, o = run(p, "plot", "--cojo-slct", "--cojo-cs", "--plot")
+    if rc != 0 or not os.path.exists(o + ".plot.svg"):
+        return False, f"svg: exit {rc}"
+    doc = xml.dom.minidom.parse(o + ".plot.svg")
+    texts = " ".join(t.toxml() for t in doc.getElementsByTagName("text"))
+    n_dot = len(doc.getElementsByTagName("circle")) + len(doc.getElementsByTagName("path"))
+    panels = all(k in texts for k in ("GWAS", "Conditional", "Credible sets"))
+    rc2, o2 = run(p, "plot_png", "--cojo-slct", "--cojo-cs", "--plot", "png")
+    if rc2 != 0 or not os.path.exists(o2 + ".plot.png"):
+        return False, f"png: exit {rc2}"
+    b = open(o2 + ".plot.png", "rb").read()
+    if b[:8] != b"\x89PNG\r\n\x1a\n":
+        return False, "png: no PNG signature"
+    pos, chunks = 8, {}
+    while pos < len(b):
+        n, = struct.unpack(">I", b[pos:pos + 4])
+        t, data, crc = b[pos + 4:pos + 8], b[pos + 8:pos + 8 + n], struct.unpack(">I", b[pos + 8 + n:pos + 12 + n])[0]
+        if zlib.crc32(t + data) != crc:
+            return False, f"png: bad CRC in {t}"
+        chunks[t] = chunks.get(t, b"") + data
+        pos += 12 + n
+    w, h = struct.unpack(">II", chunks[b"IHDR"][:8])
+    raw = zlib.decompress(chunks[b"IDAT"])
+    dark = sum(1 for i in range(0, len(raw), 3) if raw[i] < 128)
+    ok = panels and n_dot >= 2 * len(snp) and w == 1050 and len(raw) == h * (3 * w + 1) and dark > 2000
+    return ok, f"svg: panels {panels}, {n_dot} dots for {len(snp)} SNPs; png {w} x {h}, {len(raw)} bytes, {dark} dark samples"
+
+
+okp, detp = plot_check()
+check(okp, "--plot: SVG with the three panels and every SNP; --plot png: a valid 150-dpi PNG", detp)
+
+# 11. a credible set takes only SNPs in LD with its signal SNP: A (z 5.8) is the signal; C, unlinked to it, has z 5.4
+#     (P 6.7e-8: not selected). By default A's set leaves C out; with --cs-min-r2 0 it takes C in (PP about 0.1)
+p, snp = region("csld", [("A", .42, 5.8), ("C", .42, 5.4)], np.eye(2))
+rc, o = run(p, "csld", "--cojo-slct", "--cojo-cs")
+rc0, o0 = run(p, "csld0", "--cojo-slct", "--cojo-cs", "--cs-min-r2", "0")
+cs1, cs0 = table(o + ".cs.tsv"), table(o0 + ".cs.tsv")
+in1 = [r["SNP"] for r in cs1[0]] if cs1 else []
+in0 = [r["SNP"] for r in cs0[0]] if cs0 else []
+check(rc == 0 and rc0 == 0 and snp[0] in in1 and snp[1] not in in1 and snp[1] in in0,
+      "a credible set takes only SNPs in LD with its signal SNP (--cs-min-r2 0: every SNP)", f"default {in1}, --cs-min-r2 0 {in0}")
+
+
+# 12. chromosome X written as 23 (as some GWAS programs and file names do) in the GWAS and the Z file: the plot's axis
+#     says chrX
+def chrx_check():
+    import xml.dom.minidom
+    p, snp = region("chrx", [("A", .42, 20.0)], np.eye(1))
+    for path, sep in ((p + ".tsv", "\t"), (p + ".z", " ")):
+        L = open(path).read().splitlines()
+        with open(path, "w", newline="\n") as f:
+            f.write(L[0] + "\n" + "".join(sep.join([q[0], "23"] + q[2:]) + "\n" for q in (l.split(sep) for l in L[1:])))
+    rc, o = run(p, "chrx", "--cojo-slct", "--plot")
+    if rc != 0 or not os.path.exists(o + ".plot.svg"):
+        return False, f"exit {rc}"
+    texts = " ".join(t.toxml() for t in xml.dom.minidom.parse(o + ".plot.svg").getElementsByTagName("text"))
+    return "chrX position" in texts and "chr23" not in texts, "axis " + ("chrX" if "chrX position" in texts else "not chrX")
+
+
+okx, detx = chrx_check()
+check(okx, "chromosome 23 is labelled chrX in the plot", detx)

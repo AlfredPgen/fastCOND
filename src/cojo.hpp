@@ -23,7 +23,10 @@ struct CojoArgs {
     bool cs = false;                // --cojo-cs: per signal, posterior probabilities and a credible set (implies signal_cond)
     double cs_prior_sd = 0.15;      // --cs-prior-sd: the effect's prior SD in phenotype SDs (coloc's default)
     double cs_coverage = 0.95;      // --cs-coverage
+    double cs_min_r2 = 0.1;         // --cs-min-r2: a set takes only SNPs with at least this r^2 (partial, given the other
+                                    // signals) with its signal SNP; 0 takes every SNP
     bool ld_check = false;          // --ld-check: each SNP's z against the z its neighbours and the LD predict
     double ld_check_lambda = 0.1;   // --ld-check-lambda: ridge of that prediction
+    int plot = 0;                   // --plot [svg|png]: 1 SVG, 2 PNG (OUT.plot.svg / OUT.plot.png)
 };
 int run_cojo(const CojoArgs& a, const MaFile& ma, const Snps& s, LdRows& ld, long long ld_n);

@@ -14,7 +14,7 @@ CXXFLAGS += -Wa,-muse-unaligned-vector-move
 STATIC    = -static
 endif
 INC      = -I$(TP)/eigen -I$(TP)/libdeflate
-SRC      = src/main.cpp src/util.cpp src/io.cpp src/cojo.cpp
+SRC      = src/main.cpp src/util.cpp src/io.cpp src/cojo.cpp src/plot.cpp
 OBJ      = $(SRC:src/%.cpp=$(BUILD)/%.o)
 LD_SRC   = $(wildcard $(TP)/libdeflate/lib/*.c) $(TP)/libdeflate/lib/x86/cpu_features.c
 LD_OBJ   = $(LD_SRC:$(TP)/%.c=$(BUILD)/%.o)

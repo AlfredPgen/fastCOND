@@ -18,12 +18,13 @@ for r in ma:
     f[i], b[i], se[i], N[i] = float(r[3]), float(r[4]), float(r[5]), float(r[7])
 Rs = R * np.outer(sign, sign)
 h = 2 * f * (1 - f)
-u, c2 = N * h * se ** 2, (b / se) ** 2   # fastCOND's model: Vp from the SNPs without association, N the N column
+u, c2 = N * h * se ** 2, (b / se) ** 2   # fastCOND's model: Vp from the SNPs without association, D from each SE
 Vp = np.median(u[c2 <= 2] if (c2 <= 2).sum() >= 50 else u[np.argsort(c2, kind="stable")[:50]])
-Nd = N.copy()
-D = h * Nd
+st = h * b ** 2 >= 0.02 * Vp              # the kind of SE: score test unless the strong SNPs say ordinary regression
+ols = bool(st.any()) and abs(np.log(np.median((u[st] + h[st] * b[st] ** 2) / Vp))) < abs(np.log(np.median(u[st] / Vp)))
+D = Vp / (se ** 2 + (b ** 2 / (N - 2) if ols else 0))
 def BN(a_, c_):
-    return np.array([[D[i] if i == j else Rs[i, j] * min(Nd[i], Nd[j]) * np.sqrt(h[i] * h[j]) for j in c_] for i in a_])
+    return np.array([[D[i] if i == j else Rs[i, j] * np.sqrt(D[i] * D[j]) * min(N[i], N[j]) / np.sqrt(N[i] * N[j]) for j in c_] for i in a_])
 L = [l.split("\t") for l in open(run + ".signals.tsv").read().splitlines()]
 sig = [idx[r[L[0].index("SNP")]] for r in L[1:]]
 bJ = np.linalg.solve(BN(sig, sig), D[sig] * b[sig])

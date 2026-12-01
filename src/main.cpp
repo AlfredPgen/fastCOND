@@ -16,56 +16,85 @@
 #include "cojo.hpp"
 
 #define TOOL_NAME "fastCOND"
-#define TOOL_VERSION "0.5.2"
+#define TOOL_VERSION "0.6.0"
 #define TOOL_TITLE "conditional and joint analysis of GWAS summary statistics with an LD matrix"
 
-static const char* HELP =
-    TOOL_NAME " " TOOL_VERSION ": " TOOL_TITLE ".\n"
-    "\n"
-    "  " TOOL_NAME " --cojo-file SUMSTATS --ld LD [--ld-z Z] (--cojo-slct | --cojo-cond SNPLIST | --cojo-joint) --out PREFIX\n"
-    "\n"
-    "  --cojo-file F     summary statistics with a header: SNP EA REF EA_FREQ BETA SE P N (as effgwas writes them) or\n"
-    "                    SNP A1 A2 freq b se p N (.ma); EA (A1) is the effect allele; INFO is used when present, other\n"
-    "                    columns are ignored. The SEs of any program will do (ordinary regression, score test, mixed\n"
-    "                    model): they give only the phenotypic variance, from the SNPs without association\n"
-    "  --ld F            the LD matrix of the region: fastLD's text matrix (plain or .gz; needs --ld-z) or a BCOR file;\n"
-    "                    the sign of r refers to the Z file's allele2, as fastLD and LDstore v2 write it\n"
-    "  --ld-z F          the Z file the text matrix was made from (rsid chromosome position allele1 allele2)\n"
-    "  --ld-n N          people in the LD sample (BCOR files carry it); a joint model may not have more SNPs\n"
-    "  --ld-freq F       the LD sample's allele frequencies (rsid allele1 allele2 allele2_freq; or that column in the Z file):\n"
-    "                    SNPs whose frequency differs from the GWAS's by more than --diff-freq (default 0.2) are dropped,\n"
-    "                    and monomorphic ones; the SNP variances come from these frequencies (allele2_var: the dosage\n"
-    "                    variance, as fastLD --write-freq writes it), and each SNP's info score (info, fastLD 1.2.0) is\n"
-    "                    reported as INFO_LD in every output\n"
-    "  --ld-in-memory    BCOR: hold the whole triangle (faster when many rows are needed; by default rows are read when needed)\n"
-    "  --ld-ridge L      off-diagonal r x 1 / (1 + L): for an LD panel that is not the GWAS sample itself\n"
-    "\n"
-    "  --cojo-slct       stepwise selection of the independent signals: .joint.tsv, .cond.tsv (conditional), .joint_ld.tsv\n"
-    "  --cojo-forward, --cojo-backward, --cojo-stepwise (the default with --cojo-slct), --cojo-top-SNPs N\n"
-    "  --cojo-cond F     conditional analysis given the SNPs listed in F: .given.tsv, .cond.tsv\n"
-    "  --cojo-joint      joint analysis of all SNPs (or of --extract F): .joint.tsv, .joint_ld.tsv\n"
-    "  --cojo-p P        p cut-off of the selection (default 5e-8); --cojo-collinear R (default 0.9); --cojo-wind KB (10000)\n"
-    "  --cojo-gc [VAL]   genomic control; --restrict-output-pC P: only conditional rows with pC below P\n"
-    "  --gcta-compatible GCTA's rules: each SNP's N and the phenotypic variance from its SE, read as an ordinary regression's\n"
-    "                    SE; the next SNP is the one with the smallest p; conditional SEs as if the SNP were unlinked to the\n"
-    "                    selected ones (conservative). Default: N from the N column, the largest z^2 (which breaks no ties\n"
-    "                    when p underflows), and the joint-model effect of the SNP beside the selected ones with its exact\n"
-    "                    SE (--cojo-exact keeps these SEs with --gcta-compatible)\n"
-    "  --cojo-residual-ve  the residual variance after the selected SNPs, not the phenotypic variance (matters where they\n"
-    "                    explain much, as at a strong pQTL; for an LD matrix of the GWAS's own people)\n"
-    "  --algo fast|gcta  fast (default), or the matrices rebuilt and inverted at every step (for timing); the same results\n"
-    "\n"
-    "  more per signal (with --cojo-slct or --cojo-joint; OUT.signals.tsv always: each signal's joint effect and the\n"
-    "  variance lost without it; the log: the variance all signals explain jointly):\n"
-    "  --cojo-signal-cond  per signal, every SNP conditioned on the other signals (exact joint-model effects and SEs):\n"
-    "                    OUT.signal1.tsv, ... (coloc and MR inputs)\n"
-    "  --cojo-cs         per signal, posterior probabilities (Wakefield Bayes factors of those conditional effects) and a\n"
-    "                    credible set: OUT.cs.tsv, with each SNP's r2 and partial r2 (given the other signals) with the\n"
-    "                    signal SNP; in OUT.signals.tsv, the largest r2 with another set (MAX_R2_CS);\n"
-    "                    --cs-prior-sd 0.15 (phenotype SDs), --cs-coverage 0.95\n"
-    "  --ld-check        each SNP's z against the z its neighbours and the LD predict (OUT.ldcheck.tsv): finds allele\n"
-    "                    flips and a mismatched LD panel; reads the whole matrix; --ld-check-lambda 0.1\n"
-    "  --threads N, --out PREFIX (also PREFIX.log)\n";
+// The help: {flag, text} rows, the text in a fixed column after an 18-character flag field (a longer flag gets a line of
+// its own), {"", text} a continuation, {nullptr, text} a line printed as it is.
+static const char* const HELP[][2] = {
+    {nullptr, TOOL_NAME " " TOOL_VERSION ": " TOOL_TITLE "."},
+    {nullptr, ""},
+    {nullptr, "  " TOOL_NAME " --cojo-file SUMSTATS --ld LD [--ld-z Z] (--cojo-slct | --cojo-cond SNPLIST | --cojo-joint) --out PREFIX"},
+    {nullptr, ""},
+    {"--cojo-file F", "summary statistics with a header: SNP EA REF EA_FREQ BETA SE P N (as effgwas writes them) or"},
+    {"", "SNP A1 A2 freq b se p N (.ma); EA (A1) is the effect allele; INFO is used when present, other"},
+    {"", "columns are ignored. The SEs of any program will do: each SNP's information comes from its SE,"},
+    {"", "read as a score test's (REGENIE, BOLT-LMM, SAIGE, effgwas) or an ordinary regression's (PLINK,"},
+    {"", "LDAK), whichever the SNPs that explain >= 2% show"},
+    {"--ld F", "the LD matrix of the region: fastLD's text matrix (plain or .gz; needs --ld-z) or a BCOR file;"},
+    {"", "the sign of r refers to the Z file's allele2, as fastLD and LDstore v2 write it"},
+    {"--ld-z F", "the Z file the text matrix was made from (rsid chromosome position allele1 allele2)"},
+    {"--ld-n N", "people in the LD sample (BCOR files carry it); a joint model may not have more SNPs"},
+    {"--ld-freq F", "the LD sample's allele frequencies (rsid allele1 allele2 allele2_freq; or that column in the"},
+    {"", "Z file): SNPs whose frequency differs from the GWAS's by more than --diff-freq (default 0.2)"},
+    {"", "are dropped, and monomorphic ones; the SNP variances come from these frequencies (allele2_var:"},
+    {"", "the dosage variance, as fastLD --write-freq writes it), and each SNP's info score (info,"},
+    {"", "fastLD 1.2.0) is reported as INFO_LD in every output"},
+    {"--ld-in-memory", "BCOR: hold the whole triangle (faster when many rows are needed; by default rows are read"},
+    {"", "when needed)"},
+    {"--ld-ridge L", "off-diagonal r x 1 / (1 + L): for an LD panel that is not the GWAS sample itself"},
+    {nullptr, ""},
+    {"--cojo-slct", "stepwise selection of the independent signals: .joint.tsv, .cond.tsv (conditional),"},
+    {"", ".joint_ld.tsv"},
+    {"--cojo-stepwise", "stepwise selection (the default of --cojo-slct)"},
+    {"--cojo-forward", "forward selection only"},
+    {"--cojo-backward", "backward elimination, from all SNPs or those of --extract F"},
+    {"--cojo-top-SNPs N", "select at most N SNPs, with a p cut-off of 0.5 (as GCTA)"},
+    {"--cojo-cond F", "conditional analysis given the SNPs listed in F: .given.tsv, .cond.tsv"},
+    {"--cojo-joint", "joint analysis of all SNPs (or of --extract F): .joint.tsv, .joint_ld.tsv"},
+    {"--cojo-p P", "p cut-off of the selection (default 5e-8)"},
+    {"--cojo-collinear R", "largest R^2 of any selected SNP with the others (default 0.9)"},
+    {"--cojo-wind KB", "LD beyond it, and between chromosomes, taken as 0 (default 10000)"},
+    {"--cojo-gc [VAL]", "genomic control (VAL, or the median chi-square / 0.455)"},
+    {"--restrict-output-pC P", "only conditional rows with pC below P"},
+    {"--gcta-compatible", "GCTA's rules: every SE read as an ordinary regression's, the phenotypic variance from all SNPs;"},
+    {"", "the next SNP is the one with the smallest p; conditional SEs as if the SNP were unlinked to the"},
+    {"", "selected ones (conservative). Default: the kind of SE detected, the phenotypic variance from the"},
+    {"", "SNPs without association, the largest z^2 (which breaks no ties when p underflows), and the"},
+    {"", "joint-model effect of the SNP beside the selected ones with its exact SE (--cojo-exact keeps"},
+    {"", "these SEs with --gcta-compatible)"},
+    {"--cojo-residual-ve", "the residual variance after the selected SNPs, not the phenotypic variance (matters where they"},
+    {"", "explain much, as at a strong pQTL; for an LD matrix of the GWAS's own people); each selected"},
+    {"", "SNP is tested against the residual variance without it, so one signal keeps its marginal SE"},
+    {"--algo fast|gcta", "fast (default), or the matrices rebuilt and inverted at every step (for timing); the"},
+    {"", "same results"},
+    {nullptr, ""},
+    {nullptr, "  more per signal (with --cojo-slct or --cojo-joint; OUT.signals.tsv always: each signal's joint effect and the"},
+    {nullptr, "  variance lost without it; the log: the variance all signals explain jointly):"},
+    {"--cojo-signal-cond", "per signal, every SNP conditioned on the other signals (exact joint-model effects and SEs):"},
+    {"", "OUT.signal1.tsv, ... (coloc and MR inputs)"},
+    {"--cojo-cs", "per signal, posterior probabilities (Wakefield Bayes factors of those conditional effects) and a"},
+    {"", "credible set: OUT.cs.tsv, with each SNP's r2 and partial r2 (given the other signals) with the"},
+    {"", "signal SNP; in OUT.signals.tsv, the largest r2 with another set (MAX_R2_CS);"},
+    {"", "--cs-prior-sd 0.15 (phenotype SDs), --cs-coverage 0.95, --cs-min-r2 0.1 (a set takes only"},
+    {"", "SNPs with at least this r2 with its signal SNP, given the other signals; 0: every SNP)"},
+    {"--ld-check", "each SNP's z against the z its neighbours and the LD predict (OUT.ldcheck.tsv): finds allele"},
+    {"", "flips and a mismatched LD panel; reads the whole matrix; --ld-check-lambda 0.1"},
+    {"--plot [svg|png]", "the region over position (OUT.plot.svg, or OUT.plot.png at 150 dpi): the GWAS, the results"},
+    {"", "conditional on the signals, and with --cojo-cs the credible sets; colour: r2 with the"},
+    {"", "signal SNPs"},
+    {nullptr, ""},
+    {"--threads N", "threads (default 1)"},
+    {"--out PREFIX", "the output files' prefix (required); the log is PREFIX.log"},
+};
+
+static void print_help() {
+    for (const auto& r : HELP) {
+        if (!r[0]) puts(r[1]);
+        else if (strlen(r[0]) > 18) printf("  %s\n%22s%s\n", r[0], "", r[1]);
+        else printf("  %-20s%s\n", r[0], r[1]);
+    }
+}
 
 static string quote(const string& s) {
     if (!s.empty() && s.find_first_of(" '\"$#;&|") == string::npos) return s;
@@ -92,7 +121,7 @@ static void banner(int argc, char** argv, int threads) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2 || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) { fputs(HELP, stdout); return 0; }
+    if (argc < 2 || !strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")) { print_help(); return 0; }
     if (!strcmp(argv[1], "--version")) { puts(TOOL_NAME " " TOOL_VERSION); return 0; }
     static const std::set<string> FLAGS = {"--cojo-slct", "--cojo-stepwise", "--cojo-forward", "--cojo-backward", "--cojo-joint", "--gcta-compatible", "--ld-in-memory",
                                            "--cojo-exact", "--cojo-residual-ve", "--cojo-signal-cond", "--cojo-cs", "--ld-check"};
@@ -102,7 +131,7 @@ int main(int argc, char** argv) {
         const string k = argv[i];
         if (k.rfind("--", 0) != 0) die("unexpected '" + k + "' (options start with --)");
         if (FLAGS.count(k)) { fl.insert(k); continue; }
-        if (k == "--cojo-gc") {   // an optional value
+        if (k == "--cojo-gc" || k == "--plot") {   // an optional value
             fl.insert(k);
             if (i + 1 < argc && strncmp(argv[i + 1], "--", 2) != 0) kv[k] = argv[++i];
             continue;
@@ -151,8 +180,16 @@ int main(int argc, char** argv) {
     a.cs_prior_sd = num("--cs-prior-sd", 0.15);
     a.cs_coverage = num("--cs-coverage", 0.95);
     if (!(a.cs_prior_sd > 0) || !(a.cs_coverage > 0 && a.cs_coverage < 1)) die("--cs-prior-sd must be above 0 and --cs-coverage between 0 and 1");
+    a.cs_min_r2 = num("--cs-min-r2", 0.1);
+    if (!(a.cs_min_r2 >= 0 && a.cs_min_r2 < 1)) die("--cs-min-r2 must be at least 0 and below 1");
     a.ld_check = fl.count("--ld-check") > 0;
     a.ld_check_lambda = num("--ld-check-lambda", 0.1);
+    if (fl.count("--plot")) {
+        const string f = take("--plot");
+        if (f.empty() || f == "svg") a.plot = 1;
+        else if (f == "png") a.plot = 2;
+        else die("--plot takes svg (the default) or png");
+    }
     const double diff_freq = num("--diff-freq", 0.2);
     const string freq_path = take("--ld-freq");
     const string algo = take("--algo");
